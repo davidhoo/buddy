@@ -6,6 +6,9 @@ const api = {
     ipcRenderer.invoke('dialog:selectDirectory', defaultPath),
   openInFinder: (path: string): Promise<void> =>
     ipcRenderer.invoke('shell:openInFinder', path),
+  // Opens a file with its OS default application (a directory opens in Finder).
+  openPath: (path: string): Promise<void> =>
+    ipcRenderer.invoke('shell:openPath', path),
   openExternal: (url: string): Promise<void> =>
     ipcRenderer.invoke('shell:openExternal', url),
   onFullScreenChange: (callback: (isFullScreen: boolean) => void): (() => void) => {

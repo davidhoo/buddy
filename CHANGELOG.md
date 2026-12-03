@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- 对话输出中的本地文件路径（如汇总输出的 `.md` 文件）现在渲染为可点击链接，支持裸绝对路径、`file://` URL、Markdown 链接与行内代码路径，点击后用系统默认程序打开（目录在访达中打开），打开失败时弹窗提示
+
 ## [2.0.21] - 2026-11-25
 
 ### Fixed

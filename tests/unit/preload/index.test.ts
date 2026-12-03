@@ -11,6 +11,21 @@ vi.mock('electron', () => ({
   }
 }))
 
+describe('preload shell API', () => {
+  it('openPath invokes the shell:openPath channel', async () => {
+    vi.resetModules()
+    vi.mocked(ipcRenderer.invoke).mockResolvedValueOnce(undefined)
+    await import('../../../src/preload/index')
+
+    const { contextBridge } = await import('electron')
+    const exposed = vi.mocked(contextBridge.exposeInMainWorld)
+    const api = exposed.mock.calls.find(c => c[0] === 'api')?.[1] as any
+
+    await api.openPath('/Users/david/report.md')
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith('shell:openPath', '/Users/david/report.md')
+  })
+})
+
 describe('preload updater API', () => {
   it('checkForUpdates returns a promise from ipcRenderer.invoke', async () => {
     vi.resetModules()

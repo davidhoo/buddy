@@ -9,7 +9,7 @@ import { isTaskReadyToStart } from '../lib/taskState'
 import { useActorStream } from '../hooks/useBuddy'
 
 import { useT } from '../hooks/useI18n'
-import { renderMarkdown } from '../lib/markdown'
+import { handleLocalFileLinkClick, renderMarkdown } from '../lib/markdown'
 
 const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico'])
 
@@ -228,6 +228,13 @@ export function ChatArea({ task, hasAnyTasks, onSendMessage, onStartTask, onInte
                   <div
                     className="message-body"
                     dangerouslySetInnerHTML={{ __html: renderMarkdown(taskText) }}
+                    onClick={(event) => {
+                      handleLocalFileLinkClick(event, (error) => {
+                        window.alert(t('chat.openLocalFileFail', {
+                          message: error instanceof Error ? error.message : String(error)
+                        }))
+                      })
+                    }}
                   />
                 </div>
               </div>

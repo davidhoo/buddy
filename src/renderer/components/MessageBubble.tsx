@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import { ChevronDown, ChevronUp, Wrench, Terminal, FilePen, FileText, Brain, FileCode2, File, FileJson, FileArchive, FileSpreadsheet, Image as ImageIcon, RotateCw, CheckCircle2 } from 'lucide-react'
 import { AttachmentMeta, TranscriptEntry, RoundEventSummary, RoundEventEntry, TaskStats } from '../../shared/types'
-import { renderMarkdown } from '../lib/markdown'
+import { handleLocalFileLinkClick, renderMarkdown } from '../lib/markdown'
 import { formatDuration, formatTimeWithRelativeDate, decodeErrorText, unescapeText, ACTOR_LABEL_KEY, actorText } from '../lib/format'
 import { useLanguage, useT } from '../hooks/useI18n'
 import { useRoundEvents, useTaskStats } from '../hooks/useBuddy'
@@ -263,7 +263,16 @@ export function MessageBubble({ entry, taskId, workspaceKey, onRetryHealthCheck,
         )}
         <div className="message-body">
           <div className={isTaskDone && onViewChanges ? '[&>div]:inline [&_p]:inline' : ''}>
-            <div dangerouslySetInnerHTML={{ __html: html }} />
+            <div
+              dangerouslySetInnerHTML={{ __html: html }}
+              onClick={(event) => {
+                handleLocalFileLinkClick(event, (error) => {
+                  window.alert(t('chat.openLocalFileFail', {
+                    message: error instanceof Error ? error.message : String(error)
+                  }))
+                })
+              }}
+            />
             {isTaskDone && onViewChanges ? (
               <span className="whitespace-nowrap">
                 <span className="text-fg-muted">{t('git.changesCheckPrompt')} </span>

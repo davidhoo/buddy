@@ -147,6 +147,10 @@ app.whenReady().then(async () => {
     await openPathOrThrow(shell.openPath.bind(shell), path)
   })
 
+  ipcMain.handle('shell:openPath', async (_event, path: string) => {
+    await openPathOrThrow(shell.openPath.bind(shell), path)
+  })
+
   ipcMain.handle('shell:openExternal', async (_event, url: string) => {
     await shell.openExternal(url)
   })
