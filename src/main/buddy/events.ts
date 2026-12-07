@@ -13,11 +13,20 @@ export class BuddyEventBus {
 
   publish(event: TaskEventEnvelope): void {
     for (const subscriber of this.subscribers) {
-      subscriber(event)
+      try {
+        subscriber(event)
+      } catch {
+        // Isolate subscriber errors so a failing listener cannot abort publishers or other subscribers.
+      }
     }
   }
 
   publishToWindow(window: BrowserWindow, event: TaskEventEnvelope): void {
-    window.webContents.send('buddy:event', event)
+    if (window.isDestroyed() || window.webContents.isDestroyed()) return
+    try {
+      window.webContents.send('buddy:event', event)
+    } catch {
+      // Ignore sends to a closing or destroyed window.
+    }
   }
 }

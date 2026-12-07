@@ -6,7 +6,7 @@ export class WindowManager {
   private mainWindow: BrowserWindow | null = null
 
   createWindow(): BrowserWindow {
-    this.mainWindow = new BrowserWindow({
+    const win = new BrowserWindow({
       width: 1400,
       height: 900,
       minWidth: 1000,
@@ -19,18 +19,27 @@ export class WindowManager {
         sandbox: false
       }
     })
+    this.mainWindow = win
 
-    this.mainWindow.on('ready-to-show', () => {
-      this.mainWindow?.show()
+    win.on('closed', () => {
+      if (this.mainWindow === win) {
+        this.mainWindow = null
+      }
     })
 
-    this.mainWindow.webContents.setWindowOpenHandler((details) => {
+    win.on('ready-to-show', () => {
+      if (!win.isDestroyed()) {
+        win.show()
+      }
+    })
+
+    win.webContents.setWindowOpenHandler((details) => {
       shell.openExternal(details.url)
       return { action: 'deny' }
     })
 
     // Intercept in-app navigation (e.g. <a> tag clicks) and open in system browser
-    this.mainWindow.webContents.on('will-navigate', (event, url) => {
+    win.webContents.on('will-navigate', (event, url) => {
       const isLocal = url.startsWith('file://') ||
         (is.dev && url.startsWith(process.env['ELECTRON_RENDERER_URL'] ?? ''))
       if (!isLocal) {
@@ -40,23 +49,30 @@ export class WindowManager {
     })
 
     if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
-      this.mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
+      win.loadURL(process.env['ELECTRON_RENDERER_URL'])
     } else {
-      this.mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
+      win.loadFile(join(__dirname, '../renderer/index.html'))
     }
 
-    this.mainWindow.on('enter-full-screen', () => {
-      this.mainWindow?.webContents.send('window:fullScreenChange', true)
+    win.on('enter-full-screen', () => {
+      if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+        win.webContents.send('window:fullScreenChange', true)
+      }
     })
 
-    this.mainWindow.on('leave-full-screen', () => {
-      this.mainWindow?.webContents.send('window:fullScreenChange', false)
+    win.on('leave-full-screen', () => {
+      if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+        win.webContents.send('window:fullScreenChange', false)
+      }
     })
 
-    return this.mainWindow
+    return win
   }
 
   getMainWindow(): BrowserWindow | null {
+    if (!this.mainWindow || this.mainWindow.isDestroyed()) {
+      return null
+    }
     return this.mainWindow
   }
 }
