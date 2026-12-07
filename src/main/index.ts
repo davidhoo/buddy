@@ -52,7 +52,7 @@ app.on('before-quit',event=>{
 })
 const sendAgentState=(channel:string,state:unknown)=>{
   for(const window of BrowserWindow.getAllWindows()) {
-    try {if(!window.isDestroyed())window.webContents.send(channel,state)} catch { /* A closing window must not interrupt other subscribers. */ }
+    try {if(!window.isDestroyed()&&!window.webContents.isDestroyed())window.webContents.send(channel,state)} catch { /* A closing window must not interrupt other subscribers. */ }
   }
 }
 buddyService.agents.subscribe(state=>sendAgentState('buddy:agent-inventory',state))
@@ -74,8 +74,8 @@ buddyService.agents.updates.subscribe(state=>{
       const existing=windowManager.getMainWindow()
       const window=existing && !existing.isDestroyed()?existing:windowManager.createWindow()
       window.show();window.focus()
-      if(window.webContents.isLoading())window.webContents.once('did-finish-load',()=>window.webContents.send('buddy:open-agents'))
-      else window.webContents.send('buddy:open-agents')
+      if(window.webContents.isLoading()){window.webContents.once('did-finish-load',()=>{if(!window.isDestroyed()&&!window.webContents.isDestroyed())window.webContents.send('buddy:open-agents')})}
+      else if(!window.isDestroyed()&&!window.webContents.isDestroyed())window.webContents.send('buddy:open-agents')
     })
     notification.show()
   })().catch(()=>{})
@@ -84,7 +84,13 @@ app.setName('Buddy')
 
 registerBuddyHandlers(ipcMain, buddyService)
 buddyEvents.subscribe((event) => {
-  windowManager.getMainWindow()?.webContents.send('buddy:event', event)
+  const win = windowManager.getMainWindow()
+  if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return
+  try {
+    win.webContents.send('buddy:event', event)
+  } catch {
+    /* A closing or destroyed window must not interrupt background tasks or other subscribers. */
+  }
 })
 
 app.whenReady().then(async () => {
