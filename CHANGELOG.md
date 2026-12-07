@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.0.23] - 2026-12-08
+
+### Fixed
+- 修复关闭主窗口后后台运行 ACP Actor（如 `wecode_claude`）推送流式事件触发 `Object has been destroyed` 导致轮次中断并标记为 `FAILED` 的问题（#15）
+- `WindowManager` 在窗口 `closed` 时清理 `mainWindow` 引用（并校验仅清理当前窗口），`getMainWindow()` 与窗口事件回调补充窗口及 `webContents` 销毁状态检查（#15）
+- 主进程事件转发（`buddyEvents`、`sendAgentState` 与通知点击回调）及 `BuddyEventBus` 补充销毁状态检查与订阅者异常隔离，避免单个失效监听影响事件发布方或其他订阅者（#15）
+
+---
+
 ## [2.0.22] - 2026-12-03
 
 ### Added
