@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-26
+
+### Changed
+- 移除侧边栏任务状态筛选下拉框，统一由任务搜索处理；搜索词为空时隐藏已归档任务，输入关键词后跨所有状态与已归档任务统一匹配（覆盖历史正文命中、任务 ID、显示名称与项目名）
+
+### Removed
+- 清理 `TaskListFilter` 类型、`App` / `Sidebar` 中的 `taskFilter` 状态与属性透传，以及 `en` / `zh-CN` / `zh-TW` 中未再使用的 `sidebar.taskFilter` 与 `sidebar.filter.*` 文案
+
+---
+
 ## [2.1.0] - 2026-12-26
 
 ### Added
