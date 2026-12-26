@@ -81,6 +81,7 @@ export class BuddyCoreService {
   private readonly store: BuddyStore
   private readonly runner: BuddyRunner
   private readonly events?: BuddyEventBus
+  private searchEpoch=0
   private coordinator?: QueueCoordinator
   private readonly retryScheduler:RetryScheduler
   private readonly modelDiskCache: ModelCatalogDiskCache
@@ -357,6 +358,15 @@ export class BuddyCoreService {
 
   getTasks(): Promise<Task[]> {
     return this.store.getTasks()
+  }
+
+  searchTasks(query:string){
+    const epoch=++this.searchEpoch
+    return this.store.searchTasks(query,()=>epoch!==this.searchEpoch)
+  }
+  setTaskArchived(taskId:string,workspaceKey:string,archived:boolean){
+    if(!workspaceKey)throw Error('workspaceKey is required')
+    return this.store.setTaskArchived(taskId,workspaceKey,archived)
   }
 
   getTaskDetail(taskId: string, workspaceKey?: string): Promise<TaskDetail> {

@@ -4,7 +4,7 @@ import { modelMemoryKey, readModelMemory } from './lib/agent-memory'
 import { useQuery, useQueries } from '@tanstack/react-query'
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
 import { ChevronDown, FolderOpen, GitBranch, X, Image as ImageIcon, File as FileIcon } from 'lucide-react'
-import { useHealthCheck, useBootstrap, useTasks, useTaskDetail, useCreateTask, useSendMessage, useStartTask, useInterrupt, useDeleteTask, useEnqueueInstruction, useDequeueInstruction, useClearInstructionQueue, useInterruptAndInsert, useGitStatus, useScheduledRetry } from './hooks/useBuddy'
+import { useHealthCheck, useBootstrap, useTasks, useTaskDetail, useCreateTask, useSendMessage, useStartTask, useInterrupt, useDeleteTask, useEnqueueInstruction, useDequeueInstruction, useClearInstructionQueue, useInterruptAndInsert, useGitStatus, useScheduledRetry, useTaskSearch, useTaskArchive } from './hooks/useBuddy'
 import { ChangesModal } from './components/ChangesModal'
 import { hasGitChangedFiles } from './components/FileStatus'
 import { useCancelTask } from './hooks/useBuddy'
@@ -26,7 +26,7 @@ import { useUpdater } from './hooks/useUpdater'
 import { ACTOR_LABEL_KEY, Actor, modelOptionLabel } from './lib/format'
 import { isTaskReadyToStart, isTaskQueued, queuedPosition } from './lib/taskState'
 import type { Task } from '../shared/types'
-import { readStringArraySetting, visibleTasksForShortcuts, markTaskAsRead, readLastSelectedTask, saveLastSelectedTask, clearLastSelectedTask, readTaskNames, writeTaskNames, taskIdentity, taskKey, scopeTaskPreferenceMap, migrateReadState } from './lib/taskList'
+import { readStringArraySetting, visibleTasksForShortcuts, markTaskAsRead, readLastSelectedTask, saveLastSelectedTask, clearLastSelectedTask, readTaskNames, writeTaskNames, taskIdentity, taskKey, scopeTaskPreferenceMap, migrateReadState, filterTaskList, scopeTaskPreferences, scopeProjectPreferences, type TaskListFilter } from './lib/taskList'
 import type { GlobalSettings, InstructionQueueItem, Attachment, AttachmentMeta, Launcher } from '../shared/types'
 import { IMAGE_EXTS, MIME_MAP, EXT_ICON_MAP, isImageAttachment, generateAttachmentId, ensureMimeType } from './lib/attachments'
 import { DEFAULT_LAUNCHER_ORDER, normalizeGlobalSettings, normalizeLauncher } from '../shared/defaults'
@@ -57,6 +57,13 @@ export default function App() {
     } catch { return {} }
   })
   const [taskNames, setTaskNames] = useState<Record<string, string>>(() => readTaskNames())
+  const [taskFilter,setTaskFilter]=useState<TaskListFilter>('all')
+  const [taskSearch,setTaskSearch]=useState('')
+  const [debouncedSearch,setDebouncedSearch]=useState('')
+  const [searchJump,setSearchJump]=useState<{taskKey:string;index:number;nonce:number}|null>(null)
+  useEffect(()=>{const timer=setTimeout(()=>setDebouncedSearch(taskSearch.trim()),300);return()=>clearTimeout(timer)},[taskSearch])
+  const searchResults=useTaskSearch(debouncedSearch)
+  const archiveTask=useTaskArchive()
 
   useTheme()
   const updater = useUpdater()
@@ -90,6 +97,9 @@ export default function App() {
   const selectedTaskKey = selectedTaskId && selectedWorkspaceKey ? taskIdentity(selectedTaskId, selectedWorkspaceKey) : null
   const { data: taskDetail } = useTaskDetail(selectedTaskKey ? selectedTaskId : null, selectedWorkspaceKey ?? undefined)
   const scopedTaskNames = useMemo(() => tasks.length ? scopeTaskPreferenceMap(taskNames, tasks) : taskNames, [tasks, taskNames])
+  const searchHits=useMemo(()=>Object.fromEntries((debouncedSearch===taskSearch.trim()?searchResults.data?.hits??[]:[]).map(hit=>[taskIdentity(hit.task_id,hit.workspace_key),hit])),[searchResults.data,debouncedSearch,taskSearch])
+  const filteredTasks=useMemo(()=>filterTaskList(tasks,taskFilter,taskSearch,scopedTaskNames,projectNames,searchHits),[tasks,taskFilter,taskSearch,scopedTaskNames,projectNames,searchHits])
+
   useEffect(() => {
     if (!isLoadingTasks && tasks.length) {
       migrateReadState(tasks)
@@ -133,7 +143,7 @@ export default function App() {
     if (justCreatedTaskId.current) return
     // Otherwise auto-select the first (most recently updated) task
     const legacyMatches = selectedTaskId && !selectedWorkspaceKey ? tasks.filter(t=>t.task_id===selectedTaskId) : []
-    const firstTask = legacyMatches.length===1 ? legacyMatches[0] : tasks[0]
+    const firstTask = legacyMatches.length===1 ? legacyMatches[0] : tasks.find(t=>!t.archived_at)??tasks[0]
     setSelectedTaskId(firstTask.task_id)
     setSelectedWorkspaceKey(firstTask.workspace_key)
     markTaskAsRead(firstTask.task_id, firstTask.workspace_key)
@@ -179,11 +189,12 @@ export default function App() {
     setTaskAttachments(prev => ({ ...prev, [selectedTaskKey]: attachments }))
   }, [selectedTaskKey])
 
-  const handleSelectTask = useCallback((taskId: string, workspaceKey: string) => {
+  const handleSelectTask = useCallback((taskId: string, workspaceKey: string,transcriptIndex?:number) => {
     setSelectedTaskId(taskId)
     setSelectedWorkspaceKey(workspaceKey)
     markTaskAsRead(taskId, workspaceKey)
     saveLastSelectedTask(taskId, workspaceKey)
+    setSearchJump(typeof transcriptIndex==='number'?{taskKey:JSON.stringify([workspaceKey,taskId]),index:transcriptIndex,nonce:Date.now()}:null)
   }, [])
 
   const handleDeleteTask = useCallback(async (taskId: string, workspaceKey: string) => {
@@ -557,18 +568,18 @@ export default function App() {
 
   const selectVisibleTaskByOffset = useCallback((offset: number) => {
     const visibleTasks = visibleTasksForShortcuts(
-      tasks,
+      filteredTasks,
       projectNames,
-      readStringArraySetting('buddy.pinnedTaskIds'),
-      readStringArraySetting('buddy.collapsedProjectKeys')
+      scopeTaskPreferences(readStringArraySetting('buddy.pinnedTaskIds'),tasks),
+      taskSearch.trim()?[]:scopeProjectPreferences(readStringArraySetting('buddy.collapsedProjectKeys'),tasks,projectNames)
     )
     if (visibleTasks.length === 0) return
     const currentIndex = visibleTasks.findIndex(task => taskKey(task) === selectedTaskKey)
     const baseIndex = currentIndex >= 0 ? currentIndex : 0
     const nextIndex = Math.max(0, Math.min(visibleTasks.length - 1, baseIndex + offset))
     const next = visibleTasks[nextIndex]
-    if (next) handleSelectTask(next.task_id, next.workspace_key)
-  }, [handleSelectTask, projectNames, selectedTaskKey, tasks])
+    if (next) handleSelectTask(next.task_id, next.workspace_key,searchHits[taskKey(next)]?.transcriptIndex)
+  }, [handleSelectTask, projectNames, selectedTaskKey, filteredTasks,taskSearch,searchHits,tasks])
 
   // Listen for native menu actions
   useEffect(() => {
@@ -617,14 +628,14 @@ export default function App() {
 
   const selectVisibleTaskBySlot = useCallback((slot: number) => {
     const visibleTasks = visibleTasksForShortcuts(
-      tasks,
+      filteredTasks,
       projectNames,
-      readStringArraySetting('buddy.pinnedTaskIds'),
-      readStringArraySetting('buddy.collapsedProjectKeys')
+      scopeTaskPreferences(readStringArraySetting('buddy.pinnedTaskIds'),tasks),
+      taskSearch.trim()?[]:scopeProjectPreferences(readStringArraySetting('buddy.collapsedProjectKeys'),tasks,projectNames)
     )
     const next = visibleTasks[slot - 1]
-    if (next) handleSelectTask(next.task_id, next.workspace_key)
-  }, [handleSelectTask, projectNames, tasks])
+    if (next) handleSelectTask(next.task_id, next.workspace_key,searchHits[taskKey(next)]?.transcriptIndex)
+  }, [handleSelectTask, projectNames, filteredTasks,taskSearch,searchHits,tasks])
 
   const shortcutActions: ShortcutActions = useMemo(() => ({
     onNewTask: () => handleOpenCreateModal(),
@@ -674,6 +685,13 @@ export default function App() {
         isOpen={isSidebarOpen}
         width={sidebarWidth}
         tasks={tasks}
+        visibleTasks={filteredTasks}
+        searchQuery={taskSearch} onSearchChange={setTaskSearch}
+        taskFilter={taskFilter} onFilterChange={setTaskFilter}
+        searchHits={searchHits}
+        searching={!!taskSearch.trim()&&(taskSearch.trim()!==debouncedSearch||searchResults.isFetching)}
+        searchTruncated={searchResults.data?.truncated&&taskSearch.trim()===debouncedSearch}
+        onArchiveTask={(taskId,workspaceKey,archived)=>archiveTask.mutate({taskId,workspaceKey,archived},{onError:error=>window.alert(String(error))})}
         selectedTaskId={selectedTaskId}
         selectedWorkspaceKey={selectedWorkspaceKey}
         isLoading={isLoadingTasks}
@@ -744,6 +762,8 @@ export default function App() {
               {/* 中间对话区域 */}
               <ChatArea
                 task={taskDetail ?? null}
+                searchJump={searchJump}
+                gitStatus={changesGitStatus??null}
                 hasAnyTasks={hasAnyTasks}
                 onSendMessage={handleSendMessage}
                 onStartTask={handleStartTask}

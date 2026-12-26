@@ -10,6 +10,8 @@ export interface Task {
   execution_mode?: ExecutionMode
   queue?: TaskQueueInfo
   created_at?: string
+  archived_at?:string|null
+  pending_confirmation?:boolean
 }
 
 export type TaskStatus =
@@ -43,6 +45,14 @@ export interface TaskQueueInfo {
 
 export type ExecutionMode = 'immediate' | 'queued'
 
+export interface TaskSearchHit {
+  task_id:string
+  workspace_key:string
+  field:'title'|'brief'|'transcript'
+  snippet:string
+  transcriptIndex?:number
+}
+export interface TaskSearchResult {hits:TaskSearchHit[];truncated:boolean}
 export interface TaskDetail {
   task_id: string
   workspace_key: string
@@ -79,7 +89,11 @@ export interface HealthCheckResult {
   failed_reason?: string
 }
 
+export interface PlanItem {title:string;status:'pending'|'active'|'done'}
+export interface ReportedPlan {actor:string;round:number;items:PlanItem[];source:'tool'|'text'}
+export interface WorktreeSnapshot {capturedAt:string;head?:string;fileCount:number;files:Array<{path:string;status:string}>}
 export interface TaskState {
+  reported_plan?:ReportedPlan
   protocol_version?: string
   task_id?: string
   repo_root?: string
@@ -120,6 +134,7 @@ export interface TaskState {
   execution_mode?: ExecutionMode
   queue?: TaskQueueInfo
   service_cleanup_pending?: boolean
+  archived_at?:string|null
 }
 
 export interface Countdown {

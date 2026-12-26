@@ -1,6 +1,8 @@
 import { useEffect, useState, useRef, useCallback } from 'react'
 import {
   AlertCircle,
+  Archive,
+  Search,
   ChevronLeft,
   Copy,
   Ellipsis,
@@ -21,7 +23,7 @@ import {
   RotateCw,
   Server
 } from 'lucide-react'
-import { Task } from '../../shared/types'
+import { Task,TaskSearchHit } from '../../shared/types'
 import { ConfirmDialog } from './ConfirmDialog'
 import { ResizeHandle } from './ResizeHandle'
 import { SidebarActionMenu, SidebarMenuItem, SidebarMenuDivider, type SidebarMenuAnchor } from './SidebarActionMenu'
@@ -29,7 +31,7 @@ import { useT } from '../hooks/useI18n'
 import type { TFunction } from '../hooks/useI18n'
 import type { TranslationKey } from '../lib/i18n'
 import type { UpdateStatus, UpdaterErrorPhase } from '../hooks/useUpdater'
-import { projectNameForTask, readStringArraySetting, writeStringArraySetting, isTaskUnread, displayNameForTask, taskIdentity, taskKey, groupTasks, scopeTaskPreferences, scopeProjectPreferences, scopeTaskPreferenceMap } from '../lib/taskList'
+import { projectNameForTask, readStringArraySetting, writeStringArraySetting, isTaskUnread, displayNameForTask, taskIdentity, taskKey, groupTasks, scopeTaskPreferences, scopeProjectPreferences, scopeTaskPreferenceMap, type TaskListFilter } from '../lib/taskList'
 import logo from '../assets/logo.png'
 
 import type { SettingsTab } from './SettingsContent'
@@ -39,6 +41,15 @@ interface SidebarProps {
   isOpen: boolean
   width: number
   tasks: Task[]
+  visibleTasks?:Task[]
+  searchQuery?:string
+  onSearchChange?:(value:string)=>void
+  taskFilter?:TaskListFilter
+  onFilterChange?:(filter:TaskListFilter)=>void
+  searchHits?:Record<string,TaskSearchHit>
+  searching?:boolean
+  searchTruncated?:boolean
+  onArchiveTask?:(taskId:string,workspaceKey:string,archived:boolean)=>void
   selectedTaskId: string | null
   selectedWorkspaceKey?: string | null
   isLoading: boolean
@@ -50,7 +61,7 @@ interface SidebarProps {
   updateVersion: string
   updateErrorPhase: UpdaterErrorPhase
   onUpdateClick: () => void
-  onSelectTask: (taskId: string, workspaceKey: string) => void
+  onSelectTask: (taskId: string, workspaceKey: string,transcriptIndex?:number) => void
   onCreateTask: (repoRoot?: string) => void
   onDeleteTask: (taskId: string, workspaceKey: string) => void
   onOpenSettings: () => void
@@ -72,6 +83,7 @@ export function Sidebar({
   isOpen,
   width,
   tasks,
+  visibleTasks,searchQuery,onSearchChange,taskFilter,onFilterChange,searchHits,searching,searchTruncated,onArchiveTask,
   selectedTaskId,
   selectedWorkspaceKey,
   isLoading,
@@ -130,7 +142,7 @@ export function Sidebar({
         />
       ) : (
         <ChatSidebar
-          tasks={tasks}
+          tasks={tasks} visibleTasks={visibleTasks} searchQuery={searchQuery} onSearchChange={onSearchChange} taskFilter={taskFilter} onFilterChange={onFilterChange} searchHits={searchHits} searching={searching} searchTruncated={searchTruncated} onArchiveTask={onArchiveTask}
           selectedTaskId={selectedTaskId}
           selectedWorkspaceKey={selectedWorkspaceKey}
           isLoading={isLoading}
@@ -243,6 +255,7 @@ function SettingsMenuItem({ label, icon, active, onClick }: {
 
 function ChatSidebar({
   tasks,
+  visibleTasks,searchQuery,onSearchChange,taskFilter,onFilterChange,searchHits,searching,searchTruncated,onArchiveTask,
   selectedTaskId,
   selectedWorkspaceKey,
   isLoading,
@@ -266,6 +279,15 @@ function ChatSidebar({
   t
 }: {
   tasks: Task[]
+  visibleTasks?:Task[]
+  searchQuery?:string
+  onSearchChange?:(value:string)=>void
+  taskFilter?:TaskListFilter
+  onFilterChange?:(filter:TaskListFilter)=>void
+  searchHits?:Record<string,TaskSearchHit>
+  searching?:boolean
+  searchTruncated?:boolean
+  onArchiveTask?:(taskId:string,workspaceKey:string,archived:boolean)=>void
   selectedTaskId: string | null
   selectedWorkspaceKey?: string | null
   isLoading: boolean
@@ -275,7 +297,7 @@ function ChatSidebar({
   updateVersion: string
   updateErrorPhase: UpdaterErrorPhase
   onUpdateClick: () => void
-  onSelectTask: (taskId: string, workspaceKey: string) => void
+  onSelectTask: (taskId: string, workspaceKey: string,transcriptIndex?:number) => void
   onCreateTask: (repoRoot?: string) => void
   onDeleteTask: (taskId: string, workspaceKey: string) => void
   onOpenSettings: () => void
@@ -371,7 +393,7 @@ function ChatSidebar({
     })
   }, [])
 
-  const { pinnedTasks, groupedTasks } = groupTasks(tasks, scopedPins)
+  const { pinnedTasks, groupedTasks } = groupTasks(visibleTasks??tasks.filter(t=>!t.archived_at), scopedPins)
 
   // Open the project menu from the "..." button (right-aligned to the button) or a right-click.
   const openProjectMenu = useCallback((repoRoot: string, projectName: string, anchor: SidebarMenuAnchor) => {
@@ -443,6 +465,16 @@ function ChatSidebar({
         </button>
       </div>
 
+      {onSearchChange&&<div className="px-3 pb-2 flex flex-col gap-1.5">
+        <label className="flex gap-1.5 items-center rounded-md border border-border px-2 py-1.5 text-fg-muted">
+          <Search size={13}/><input aria-label={t('sidebar.taskSearch')} value={searchQuery??''} onChange={e=>onSearchChange(e.target.value)} placeholder={t('sidebar.taskSearch')} className="w-full min-w-0 text-xs bg-transparent text-fg outline-none"/>
+          {searching&&<span className="animate-pulse">…</span>}
+        </label>
+        <select aria-label={t('sidebar.taskFilter')} value={taskFilter??'all'} onChange={e=>onFilterChange?.(e.target.value as TaskListFilter)} className="rounded border border-border bg-bg px-2 py-1 text-xs">
+          {(['all','running','failed','pending','archived'] as const).map(filter=><option key={filter} value={filter}>{t(('sidebar.filter.'+filter) as TranslationKey)}</option>)}
+        </select>
+        {searchTruncated&&<span className="text-xs text-fg-muted">{t('sidebar.searchLimited')}</span>}
+      </div>}
       <div className="flex-1 overflow-y-auto overflow-x-hidden px-2">
         {!isHealthy ? (
           <div className="px-2 py-4 text-center text-danger text-sm">
@@ -473,17 +505,18 @@ function ChatSidebar({
                   const unread = isTaskUnread(task, selectedTaskKey)
                   const proj = projectNameForTask(task, projectNames)
                   const displayName = displayNameForTask(task, scopedNames)
+                  const match=searchHits?.[taskKey(task)]
                   return (
                     <div
                       key={taskKey(task)}
-                      onClick={() => onSelectTask(task.task_id, task.workspace_key)}
+                      onClick={() => searchHits?.[taskKey(task)]?.transcriptIndex!=null?onSelectTask(task.task_id,task.workspace_key,searchHits[taskKey(task)].transcriptIndex):onSelectTask(task.task_id,task.workspace_key)}
                       onContextMenu={(e) => {
                         e.preventDefault()
                         e.stopPropagation()
                         openTaskMenu(task, displayName, true, { x: e.clientX, y: e.clientY, align: 'left' })
                       }}
-                      title={`${displayName}\n${task.workspace_key}`}
-                      className={`group/task w-full h-7 text-left px-3 ml-2 rounded-md mb-0.5 transition-colors cursor-pointer ${
+                      title={`${displayName}\n${task.workspace_key}${match?'\n'+match.snippet:''}`}
+                      className={`group/task w-full ${match&&searchQuery?.trim()?'h-10':'h-7'} text-left px-3 ml-2 rounded-md mb-0.5 transition-colors cursor-pointer ${
                         isSelected
                           ? 'bg-bg-subtle'
                           : 'hover:bg-bg-subtle'
@@ -494,7 +527,8 @@ function ChatSidebar({
                         <span className={`text-xs truncate flex-1 ${
                             isSelected ? 'text-fg' : 'text-fg-secondary'
                         }`}>
-                          {displayName}
+                          <span className="block truncate">{displayName}{task.archived_at&&<Archive size={11} className="inline ml-1"/>}</span>
+                          {match&&searchQuery?.trim()&&<span className="block truncate text-[10px] text-fg-muted">{match.snippet}</span>}
                         </span>
                         <span className="text-xs text-fg-muted truncate max-w-[60px]">{proj}</span>
                         {task.updated_at && (
@@ -535,7 +569,7 @@ function ChatSidebar({
               const hasSelected = workspaceTasks.some(t => taskKey(t) === selectedTaskKey)
               const repoRoot = workspaceTasks[0]?.repo_root || ''
               const projectLabel = projectNameForTask(workspaceTasks[0], projectNames)
-              const isCollapsed = scopedProjects.includes(projectKey)
+              const isCollapsed = !searchQuery?.trim()&&scopedProjects.includes(projectKey)
               const isExpanded = !isCollapsed
               return (
                 <div key={projectKey} className="mb-0">
@@ -588,22 +622,23 @@ function ChatSidebar({
                     <div className="px-3 py-1.5 ml-2 text-xs text-fg-muted">{t('sidebar.noConversation')}</div>
                   ) : (
                     <div className="pt-0.5">
-                      {(expandedTaskProjects.has(projectKey) ? workspaceTasks : workspaceTasks.slice(0, 10)).map((task) => {
+                      {((searchQuery?.trim()||expandedTaskProjects.has(projectKey)) ? workspaceTasks : workspaceTasks.slice(0, 10)).map((task) => {
                       const isSelected = selectedTaskKey === taskKey(task)
                       const unread = isTaskUnread(task, selectedTaskKey)
                       const displayName = displayNameForTask(task, scopedNames)
+                      const match=searchHits?.[taskKey(task)]
                       const isPinned = scopedPins.includes(taskKey(task))
                       return (
                         <div
                           key={taskKey(task)}
-                          onClick={() => onSelectTask(task.task_id, task.workspace_key)}
+                          onClick={() => searchHits?.[taskKey(task)]?.transcriptIndex!=null?onSelectTask(task.task_id,task.workspace_key,searchHits[taskKey(task)].transcriptIndex):onSelectTask(task.task_id,task.workspace_key)}
                           onContextMenu={(e) => {
                             e.preventDefault()
                             e.stopPropagation()
                             openTaskMenu(task, displayName, isPinned, { x: e.clientX, y: e.clientY, align: 'left' })
                           }}
-                          title={`${displayName}\n${task.workspace_key}`}
-                          className={`group/task w-full h-7 text-left px-3 ml-2 rounded-md mb-0.5 transition-colors cursor-pointer ${
+                          title={`${displayName}\n${task.workspace_key}${match?'\n'+match.snippet:''}`}
+                          className={`group/task w-full ${match&&searchQuery?.trim()?'h-10':'h-7'} text-left px-3 ml-2 rounded-md mb-0.5 transition-colors cursor-pointer ${
                             isSelected
                               ? 'bg-bg-subtle'
                               : 'hover:bg-bg-subtle'
@@ -614,7 +649,8 @@ function ChatSidebar({
                             <span className={`text-xs truncate flex-1 ${
                           isSelected ? 'text-fg' : 'text-fg-secondary'
                             }`}>
-                              {displayName}
+                              <span className="block truncate">{displayName}{task.archived_at&&<Archive size={11} className="inline ml-1"/>}</span>
+                              {match&&searchQuery?.trim()&&<span className="block truncate text-[10px] text-fg-muted">{match.snippet}</span>}
                             </span>
                             {task.updated_at && (
                               <span className="text-xs text-fg-muted flex-shrink-0 group-hover/task:hidden">
@@ -647,7 +683,7 @@ function ChatSidebar({
                         </div>
                       )
                     })}
-                    {workspaceTasks.length > 10 && (
+                    {!searchQuery?.trim()&&workspaceTasks.length > 10 && (
                       <button
                         onClick={() => toggleTaskExpand(projectKey)}
                         className="text-xs text-fg-secondary hover:text-fg py-1 ml-5"
@@ -685,6 +721,8 @@ function ChatSidebar({
           ) : (
             <TaskActionsMenu
               isPinned={menuState.isPinned}
+              archiveLabel={onArchiveTask&&(menuState.task.archived_at||['DONE','CANCELLED'].includes(menuState.task.status))?(menuState.task.archived_at?t('sidebar.unarchiveTask'):t('sidebar.archiveTask')):undefined}
+              onArchive={()=>{setMenuState(null);onArchiveTask?.(menuState.task.task_id,menuState.task.workspace_key,!menuState.task.archived_at)}}
               onRename={() => { setMenuState(null); setRenamingTask(menuState.task) }}
               onCopyName={() => { setMenuState(null); onCopyText(menuState.displayName) }}
               onOpenInFinder={() => { setMenuState(null); onOpenInFinder(menuState.task.task_dir) }}
@@ -785,7 +823,7 @@ function ProjectActionsMenu({
 }
 
 function TaskActionsMenu({
-  isPinned,
+  isPinned,archiveLabel,onArchive,
   onRename,
   onCopyName,
   onOpenInFinder,
@@ -794,6 +832,8 @@ function TaskActionsMenu({
   t
 }: {
   isPinned: boolean
+  archiveLabel?:string
+  onArchive?:()=>void
   onRename: () => void
   onCopyName: () => void
   onOpenInFinder: () => void
@@ -818,6 +858,7 @@ function TaskActionsMenu({
       >
         {isPinned ? t('sidebar.menuUnpinTask') : t('sidebar.menuPinTask')}
       </SidebarMenuItem>
+      {archiveLabel&&onArchive&&<SidebarMenuItem icon={<Archive size={13}/>} onSelect={onArchive}>{archiveLabel}</SidebarMenuItem>}
       <SidebarMenuDivider />
       <SidebarMenuItem icon={<Trash2 size={13} strokeWidth={2} />} danger onSelect={onDelete}>
         {t('sidebar.menuDeleteTask')}

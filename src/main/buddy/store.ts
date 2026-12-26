@@ -25,6 +25,7 @@ import type {
   TaskDetail,
   TaskUpdateCursor,
   TaskUpdate,
+  TaskSearchResult,
   TaskSettings,
   TaskState,
   TaskStats,
@@ -102,7 +103,9 @@ export class BuddyStore {
             active_run: state.active_run ?? null,
             execution_mode: state.execution_mode ?? 'immediate',
             queue: state.queue,
-            created_at: state.created_at
+            created_at: state.created_at,
+            archived_at:state.archived_at,
+            pending_confirmation:!!state.pending_break?.actor
           }
           tasks.push(summary)
           this.summaryCache.delete(path);this.summaryCache.set(path,{signature,task:summary})
@@ -114,6 +117,44 @@ export class BuddyStore {
     }
 
     return tasks.sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+  }
+
+  /** User-initiated local search. Never reads hidden context, tool logs or
+   * sends task content off-device. Results are bounded and ordered by recency. */
+  async searchTasks(query:string,aborted:()=>boolean=()=>false):Promise<TaskSearchResult>{
+    const term=query.trim().slice(0,200).toLocaleLowerCase()
+    if(!term)return {hits:[],truncated:false}
+    const hits:TaskSearchResult['hits']=[]
+    const found=(text:string)=>text.toLocaleLowerCase().includes(term)
+    const excerpt=(text:string)=>{
+      const index=text.toLocaleLowerCase().indexOf(term)
+      return (index>40?'…':'')+text.slice(Math.max(0,index-40),index+term.length+80).replace(/\s+/g,' ').trim()+(text.length>index+term.length+80?'…':'')
+    }
+    for(const task of await this.getTasks()){
+      if(aborted())break
+      if(hits.length>=150)return {hits,truncated:true}
+      const base={task_id:task.task_id,workspace_key:task.workspace_key}
+      if(found(task.task_id)){hits.push({...base,field:'title',snippet:excerpt(task.task_id)});continue}
+      const dir=this.taskDirectory(task.task_id,task.workspace_key)
+      let brief=await readOptionalText(join(dir,'task.md'))
+      if(!brief){try{brief=(await readJson(join(dir,'task.json')) as TaskMeta).task_text??''}catch{}}
+      if(found(brief)){hits.push({...base,field:'brief',snippet:excerpt(brief)});continue}
+      const raw=await readOptionalText(this.transcriptJsonlPath(task.task_id,task.workspace_key))
+      const rows=raw.split(/\r?\n/).flatMap(line=>{try{return transcriptEntryFromJson(JSON.parse(line))}catch{return []}})
+      for(let i=rows.length-1;i>=0;i--){
+        const row=rows[i]
+        if(row.role!=='system'&&found(row.content)){hits.push({...base,field:'transcript',snippet:excerpt(row.content),transcriptIndex:i});break}
+      }
+    }
+    return {hits,truncated:false}
+  }
+
+  async setTaskArchived(taskId:string,workspaceKey:string,archived:boolean):Promise<void>{
+    await this.updateTaskState(taskId,workspaceKey,state=>{
+      if(archived&&!['DONE','CANCELLED'].includes(state.status))throw new Error('Only completed or cancelled tasks can be archived')
+      return {...state,archived_at:archived?state.archived_at??utcNow():null}
+    })
+    await this.appendTaskEvent(taskId,workspaceKey,{type:archived?'task.archived':'task.unarchived',payload:{}})
   }
 
   async getTaskDetail(taskId: string, workspaceKey: string): Promise<TaskDetail> {

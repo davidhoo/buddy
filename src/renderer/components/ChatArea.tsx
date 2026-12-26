@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ListOrdered, CornerDownRight, Trash2, Sparkles, Plus, FileCode2, FileText, File, FileJson, FileArchive, FileSpreadsheet, Image as ImageIcon } from 'lucide-react'
-import { TaskDetail, InstructionQueueItem, Attachment, AttachmentMeta, TranscriptEntry } from '../../shared/types'
+import { TaskDetail, InstructionQueueItem, Attachment, AttachmentMeta, TranscriptEntry,GitStatusResult } from '../../shared/types'
 import { MessageBubble } from './MessageBubble'
+import { TaskProgressCard } from './TaskProgressCard'
 import { RunningStatusMessage } from './RunningStatusMessage'
 import { Composer } from './Composer'
 import { QueueMenu } from './InstructionQueue'
@@ -83,6 +84,8 @@ function QueueAttachmentPreviews({ attachments }: { attachments: AttachmentMeta[
 }
 
 interface ChatAreaProps {
+  searchJump?:{taskKey:string;index:number;nonce:number}|null
+  gitStatus?:GitStatusResult|null
   task: TaskDetail | null
   hasAnyTasks: boolean
   onSendMessage: (message: string, actor?: string, attachments?: Attachment[]) => void
@@ -103,7 +106,7 @@ interface ChatAreaProps {
   onAttachmentsChange: (attachments: Attachment[]) => void
 }
 
-export function ChatArea({ task, hasAnyTasks, onSendMessage, onStartTask, onInterrupt, onEnqueueInstruction, onInterruptAndInsert, onDequeueInstruction, onEditInstruction, onClearInstructionQueue, onCreateTask, onRetryHealthCheck, isRetryingHealthCheck, onViewChanges, draft, onDraftChange, attachments, onAttachmentsChange }: ChatAreaProps) {
+export function ChatArea({ task, searchJump,gitStatus,hasAnyTasks, onSendMessage, onStartTask, onInterrupt, onEnqueueInstruction, onInterruptAndInsert, onDequeueInstruction, onEditInstruction, onClearInstructionQueue, onCreateTask, onRetryHealthCheck, isRetryingHealthCheck, onViewChanges, draft, onDraftChange, attachments, onAttachmentsChange }: ChatAreaProps) {
   const t = useT()
   const transcriptRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
@@ -210,7 +213,7 @@ export function ChatArea({ task, hasAnyTasks, onSendMessage, onStartTask, onInte
         rows.push({ index: i, entry, readyWith: next }); i++
       } else {
         rows.push({index:i,entry,previousCompletionRound})
-        if(entry.role==='system'&&entry.meta?.done_reason==='dual_break_confirmed'&&typeof entry.meta.round==='number')previousCompletionRound=entry.meta.round
+        if(entry.role==='system'&&(entry.meta?.done_reason==='dual_break_confirmed'||entry.meta?.stage_done_reason==='dual_break_confirmed')&&typeof entry.meta.round==='number')previousCompletionRound=entry.meta.round
       }
     }
     return rows
@@ -220,7 +223,7 @@ export function ChatArea({ task, hasAnyTasks, onSendMessage, onStartTask, onInte
   latestEntries.current=entries.length
   visibleEndRef.current=historyEnd
   const visibleEntries=entries.slice(historyStart,historyEnd)
-  const latestCompletion=useMemo(()=>[...entries].reverse().find(row=>row.entry.role==='system'&&row.entry.meta?.done_reason==='dual_break_confirmed')?.index,[entries])
+  const latestCompletion=useMemo(()=>[...entries].reverse().find(row=>row.entry.role==='system'&&(row.entry.meta?.done_reason==='dual_break_confirmed'||row.entry.meta?.stage_done_reason==='dual_break_confirmed'))?.index,[entries])
   const isLatestPage=historyEnd===entries.length
   const navRows = useMemo(() => entries.filter(row => row.entry.role !== 'system'), [entries])
   const focusTurn = (index:number) => {
@@ -249,6 +252,12 @@ export function ChatArea({ task, hasAnyTasks, onSendMessage, onStartTask, onInte
   },[historyStart,historyEnd,taskKey])
 
 
+  const lastSearchJump=useRef<number|null>(null)
+  useEffect(()=>{
+    if(searchJump&&searchJump.taskKey===taskKey&&lastSearchJump.current!==searchJump.nonce&&entries.some(row=>row.index===searchJump.index)){
+      lastSearchJump.current=searchJump.nonce;jumpTo(searchJump.index)
+    }
+  },[searchJump,taskKey,entries])
   const isReady = isTaskReadyToStart(task?.state)
   const hasTranscript = (task?.transcript?.length ?? 0) > 0
   const taskText = (task?.task_text || '').trim()
@@ -391,7 +400,8 @@ export function ChatArea({ task, hasAnyTasks, onSendMessage, onStartTask, onInte
         </div>
       )}
 
-      {!task && !hasAnyTasks ? null : (
+      {task&&<div className="conversation-column px-6 pb-2"><TaskProgressCard key={taskKey} task={task} gitStatus={gitStatus} onJump={jumpTo} onViewChanges={onViewChanges}/></div>}
+      {task?.state?.archived_at?<div className="conversation-column px-6 pb-4 text-sm text-fg-muted">{t('sidebar.archivedReadOnly')}</div>:!task && !hasAnyTasks ? null : (
       <div className="conversation-composer px-6 pb-4"><div className="conversation-column">
         {(task?.state?.instruction_queue?.length ?? 0) > 0 && (
           <div className="queue-tray -mb-px relative z-[2]">

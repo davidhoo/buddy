@@ -109,6 +109,7 @@ const healthCheckResultSchema = z.object({
 })
 
 export const taskStateSchema = z.object({
+  reported_plan:z.object({actor:z.string(),round:z.number(),source:z.enum(['tool','text']),items:z.array(z.object({title:z.string(),status:z.enum(['pending','active','done'])})).max(50)}).optional(),
   protocol_version: z.string().optional(),
   task_id: z.string().optional(),
   repo_root: z.string().optional(),
@@ -148,7 +149,8 @@ export const taskStateSchema = z.object({
   compact_retries: z.number().optional(),
   execution_mode: executionModeSchema.optional(),
   queue: taskQueueInfoSchema.optional(),
-  service_cleanup_pending: z.boolean().optional()
+  service_cleanup_pending: z.boolean().optional(),
+  archived_at:z.string().nullable().optional()
 })
 
 export const launcherSchema = z.object({

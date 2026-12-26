@@ -27,6 +27,8 @@ import { buildActorPrompt, buildPingPrompt, hashText, nextActor as nextActorForS
 import { BuddyStore } from './store'
 import { classifyFailure } from './failure-policy'
 import { evaluateRunBudget } from './run-budget'
+import {planFromActions} from '../../shared/task-progress'
+import {captureWorktreeSnapshot} from './worktree-snapshot'
 import { TaskServiceManager, type ServiceRun } from './task-services'
 import { BuddyEventBus } from './events'
 import type { TaskNotifier } from './notifications'
@@ -289,6 +291,7 @@ export class BuddyRunner {
     const workspaceKey = input.workspace_key
     const detail = await this.store.getTaskDetail(taskId, workspaceKey)
 
+    if(detail.state.archived_at)throw new Error('Unarchive the task before starting it')
     if (detail.state.status === 'CANCELLED') throw new Error('Task has been cancelled')
     // Health check: on first start (round 0, no sessions, no prior health check), ping both actors.
     // Skip when an explicit actor is requested (caller knows what they want) or in test mode.
@@ -344,8 +347,8 @@ export class BuddyRunner {
     const sessionIdBefore = sessionIdForActor(actor, detail.state, detail.settings)
 
     await this.store.updateTaskState(taskId, workspaceKey, (state) => {
-      if (!canStartFrom(state.status)) {
-        throw new Error(`Cannot start task from ${state.status}`)
+      if (state.archived_at || !canStartFrom(state.status)) {
+        throw new Error(`Cannot start task from ${state.archived_at?'archived':state.status}`)
       }
       return {
         ...state,
@@ -401,6 +404,7 @@ export class BuddyRunner {
 
   async sendMessage(taskId: string, input: SendMessageInput): Promise<void> {
     if (!input.workspace_key) throw new Error('workspace_key is required')
+    if((await this.store.readTaskState(taskId,input.workspace_key)).archived_at)throw Error('Unarchive the task before sending a message')
     const message = input.message ?? ''
     if (!message.trim()) throw new Error('message is required')
     const meta: Record<string, unknown> = { source: 'run_once' }
@@ -1613,6 +1617,7 @@ export class BuddyRunner {
     const cleaned = !breakConfirmed || hasQueuedInstructions || await this.cleanupServices(taskId, workspaceKey)
 
     const liveReply = this.streams.get(JSON.stringify([workspaceKey, taskId, runId]))?.current()
+    const reportedPlan=liveReply?planFromActions(liveReply.actions,actor,round):undefined
     if(liveReply?.segments?.length){
       // Persist only bounded, already-redacted detail. This sidecar is read on
       // expansion; the regular transcript and next actor context stay unchanged.
@@ -1651,6 +1656,7 @@ export class BuddyRunner {
         rounds_in_window: roundsInWindow,
         budget_start_round:startRound,
         pause_reason:pauseReason??null,
+        reported_plan:reportedPlan??state.reported_plan,
         next_actor: nextActor,
         context_hash: hashText(detail.context_text),
         context_sent: contextSent,
@@ -1712,13 +1718,14 @@ export class BuddyRunner {
         payload: { elapsed_ms: elapsedMs, exit_code: exitCode, buddy_type: 'break_confirmed' }
       })
 
+      const worktreeSnapshot=await captureWorktreeSnapshot(detail.state.repo_root)
       if (hasQueuedInstructions) {
         await this.store.appendTranscript(
           taskId,
           workspaceKey,
           'system',
           `${actorDisplayName(pendingBreak?.actor)} 和 ${actorDisplayName(actor)} 均确认当前阶段完成，但指令队列中仍有待执行指令，继续执行。`,
-          { kind: 'round_notice', round }
+          { kind: 'round_notice', round,stage_done_reason:'dual_break_confirmed',...(worktreeSnapshot?{worktree_snapshot:worktreeSnapshot}:{}) }
         )
         // Fall through to auto-start logic (skip duplicate actor.finished)
       } else {
@@ -1728,7 +1735,7 @@ export class BuddyRunner {
           workspaceKey,
           'system',
           `${actorDisplayName(pendingBreak?.actor)} 和 ${actorDisplayName(actor)} 均确认任务完成，任务结束。`,
-          { kind: 'round_notice', round, done_reason: 'dual_break_confirmed', ...(taskStats ? { stats: taskStats } : {}) }
+          { kind: 'round_notice', round, done_reason: 'dual_break_confirmed', ...(taskStats ? { stats: taskStats } : {}),...(worktreeSnapshot?{worktree_snapshot:worktreeSnapshot}:{}) }
         )
         await this.store.appendTaskEvent(taskId, workspaceKey, {
           type: 'task.done',

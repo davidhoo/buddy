@@ -20,6 +20,8 @@ describe('registerBuddyHandlers', () => {
       getTasks: vi.fn(),
       getTaskDetail: vi.fn(),
       getTaskUpdate: vi.fn(),
+      searchTasks:vi.fn(),
+      setTaskArchived:vi.fn(),
       createTask: vi.fn(),
       deleteTask: vi.fn(),
       startTask: vi.fn(),
@@ -138,6 +140,12 @@ describe('registerBuddyHandlers', () => {
     const cursor={createdAt:'a',eventCount:1,transcriptCount:1,eventSignature:'e',transcriptSignature:'t'}
     delta({},'task','workspace',cursor)
     expect(service.getTaskUpdate).toHaveBeenCalledWith('task','workspace',cursor)
-    expect(handle).toHaveBeenCalledTimes(67)
+    const search=handle.mock.calls.find(([channel])=>channel==='buddy:searchTasks')![1]
+    search({},'needle')
+    expect(service.searchTasks).toHaveBeenCalledWith('needle')
+    const archive=handle.mock.calls.find(([channel])=>channel==='buddy:setTaskArchived')![1]
+    archive({},'task','workspace',true)
+    expect(service.setTaskArchived).toHaveBeenCalledWith('task','workspace',true)
+    expect(handle).toHaveBeenCalledTimes(69)
   })
 })

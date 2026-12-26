@@ -191,3 +191,17 @@ export function groupTasks(tasks: Task[], pinnedTaskIds: string[]) {
   })
   return { pinnedTasks, groupedTasks }
 }
+
+export type TaskListFilter='all'|'running'|'failed'|'pending'|'archived'
+export function filterTaskList(tasks:Task[],filter:TaskListFilter,query:string,names:Record<string,string>,projects:Record<string,string>,hits:Record<string,import('../../shared/types').TaskSearchHit>):Task[]{
+  const term=query.trim().toLocaleLowerCase()
+  return tasks.filter(task=>{
+    if(filter==='archived'){if(!task.archived_at)return false}
+    else if(task.archived_at&&(!term||filter!=='all'))return false
+    if(filter==='running'&&!task.status.startsWith('RUNNING_')&&!['PINGING','COUNTDOWN'].includes(task.status))return false
+    if(filter==='failed'&&task.status!=='FAILED')return false
+    if(filter==='pending'&&!task.pending_confirmation)return false
+    if(!term)return true
+    return !!hits[taskKey(task)]||[task.task_id,displayNameForTask(task,names),projectNameForTask(task,projects)].some(label=>label.toLocaleLowerCase().includes(term))
+  })
+}

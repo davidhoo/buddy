@@ -26,6 +26,8 @@ export const api = {
   checkHealth: () => buddy().checkHealth(),
   bootstrap: () => buddy().bootstrap(),
   getTasks: () => buddy().getTasks(),
+  searchTasks:(query:string)=>buddy().searchTasks(query),
+  setTaskArchived:(taskId:string,workspaceKey:string,archived:boolean)=>buddy().setTaskArchived(taskId,workspaceKey,archived),
   getTaskUpdate: (taskId:string,workspaceKey:string,cursor?:import('../../shared/types').TaskUpdateCursor)=>buddy().getTaskUpdate(taskId,workspaceKey,cursor),
   getTaskDetail: (taskId: string, workspaceKey?: string) =>
     buddy().getTaskDetail(taskId, workspaceKey),

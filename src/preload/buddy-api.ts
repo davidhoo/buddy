@@ -86,6 +86,8 @@ export function createBuddyPreloadApi(ipc: IpcLike) {
       ipc.invoke('buddy:bootstrap') as Promise<BootstrapResponse>,
     getTasks: (): Promise<Task[]> =>
       ipc.invoke('buddy:getTasks') as Promise<Task[]>,
+    searchTasks:(query:string):Promise<import('../shared/types').TaskSearchResult>=>ipc.invoke('buddy:searchTasks',query) as Promise<import('../shared/types').TaskSearchResult>,
+    setTaskArchived:(taskId:string,workspaceKey:string,archived:boolean):Promise<void>=>ipc.invoke('buddy:setTaskArchived',taskId,workspaceKey,archived) as Promise<void>,
     getTaskUpdate: (taskId:string,workspaceKey:string,cursor?:import('../shared/types').TaskUpdateCursor):Promise<import('../shared/types').TaskUpdate>=>ipc.invoke('buddy:getTaskUpdate',taskId,workspaceKey,cursor) as Promise<import('../shared/types').TaskUpdate>,
     getTaskDetail: (taskId: string, workspaceKey?: string): Promise<TaskDetail> =>
       ipc.invoke('buddy:getTaskDetail', taskId, workspaceKey) as Promise<TaskDetail>,

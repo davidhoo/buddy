@@ -258,6 +258,7 @@ export const MessageBubble = memo(function MessageBubble({ entry, taskId, worksp
 
   const noticeClass = isRoundNotice ? 'round-notice' : isHealthCheckFailed ? 'health-check-failed' : isHealthCheck ? 'health-check' : ''
   const isTaskDone = isRoundNotice && meta.done_reason === 'dual_break_confirmed'
+  const isStageDone = isRoundNotice && meta.stage_done_reason==='dual_break_confirmed'
   const taskDoneStats = isTaskDone ? (meta.stats as TaskStats | undefined) : undefined
 
   const body = (
@@ -315,7 +316,7 @@ export const MessageBubble = memo(function MessageBubble({ entry, taskId, worksp
             </button>
           </div>
         )}
-        {isTaskDone ? (
+        {(isTaskDone||isStageDone) ? (
           <div>
             <button type="button" className="turn-summary" aria-expanded={statsExpanded} onClick={() => setStatsExpanded(v => !v)}>{t('turn.stats')} {statsExpanded ? <ChevronUp size={12}/> : <ChevronDown size={12}/>}</button>
             {/* Retain the persisted snapshot; fetch recomputed usage initially; the user can collapse it. */}

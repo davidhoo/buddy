@@ -33,6 +33,7 @@ export function useTasks() {
       if (envelope.event.type === 'actor.stdout') return
       void queryClient.invalidateQueries({ queryKey: ['tasks'] })
       void queryClient.invalidateQueries({ queryKey: ['task', envelope.task_id, envelope.workspace_key] })
+      if (['actor.completed','human.message','task.created','task.archived','task.unarchived'].includes(envelope.event.type))void queryClient.invalidateQueries({queryKey:['taskSearch']})
       if (['actor.completed','actor.finished','task.cancelled'].includes(envelope.event.type))
         void queryClient.invalidateQueries({ queryKey: ['taskStats', envelope.task_id, envelope.workspace_key] })
     })
@@ -46,6 +47,15 @@ export function useTasks() {
   })
 }
 
+export function useTaskSearch(query:string){
+  return useQuery({queryKey:['taskSearch',query],queryFn:()=>api.searchTasks(query),enabled:!!query.trim()&&typeof window.buddy?.searchTasks==='function',retry:false})
+}
+export function useTaskArchive(){
+  const client=useQueryClient()
+  return useMutation({mutationFn:(v:{taskId:string;workspaceKey:string;archived:boolean})=>api.setTaskArchived(v.taskId,v.workspaceKey,v.archived),onSettled:(_data,_error,v)=>{
+    void client.invalidateQueries({queryKey:['tasks']});void client.invalidateQueries({queryKey:['task',v.taskId,v.workspaceKey]})
+  }})
+}
 export function useTaskDetail(taskId: string | null, workspaceKey?: string) {
   const client=useQueryClient()
   const key=['task',taskId,workspaceKey] as const

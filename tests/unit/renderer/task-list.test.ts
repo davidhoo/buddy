@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { visibleTasksForShortcuts, taskKey, groupTasks, projectKey, scopeTaskPreferenceMap, scopeTaskPreferences, scopeProjectPreferences, displayNameForTask } from '../../../src/renderer/lib/taskList'
+import { visibleTasksForShortcuts, taskKey, groupTasks, projectKey, scopeTaskPreferenceMap, scopeTaskPreferences, scopeProjectPreferences, displayNameForTask, filterTaskList } from '../../../src/renderer/lib/taskList'
 import type { Task } from '../../../src/shared/types'
 
 function task(taskId: string, repoRoot: string, updatedAt: string): Task {
@@ -59,4 +59,15 @@ describe('workspace-scoped preferences',()=>{
    expect(scopeProjectPreferences(['repo'],tasks,{})).not.toContain(projectKey(b))
    expect(visibleTasksForShortcuts(tasks,{},[],[projectKey(a)]).map(taskKey)).toEqual([taskKey(b)])
  })
+})
+
+it('filters pending/archived and searches local display names without conflating workspaces',()=>{
+ const live={...task('same','/a/repo',''),status:'RUNNING_AGY' as const,pending_confirmation:true}
+ const archived={...task('same','/b/repo',''),workspace_key:'other',status:'DONE' as const,archived_at:'2026-01-01'}
+ const all=[live,archived]
+ expect(filterTaskList(all,'all','',{}, {},{})).toEqual([live])
+ expect(filterTaskList(all,'pending','',{}, {},{})).toEqual([live])
+ expect(filterTaskList(all,'running','same',{}, {},{})).toEqual([live])
+ expect(filterTaskList(all,'archived','',{}, {},{})).toEqual([archived])
+ expect(filterTaskList(all,'all','unique alias',{[taskKey(archived)]:'unique alias'},{},{})).toEqual([archived])
 })
