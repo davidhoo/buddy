@@ -1,6 +1,7 @@
 import { LiveRun } from './live-reply'
 import { reconcileTimeline } from '../../shared/live-reply'
 import { redactJsonValue, redactSensitiveText } from './redact'
+import { CodeBuddyUsage, readCodeBuddyRounds } from './codebuddy-usage'
 import { normalizeTokenUsage } from './token-usage'
 import { acquireAgentUse } from './agents/locks'
 import { access, appendFile, mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
@@ -1164,10 +1165,13 @@ export class BuddyRunner {
       let outputText = ''
       let breakReason: string | undefined
       let usageWrites = Promise.resolve()
-      const persistUsage = (type: string, raw: unknown): Promise<void> => {
+      const codeBuddy = actor === 'codebuddy' ? new CodeBuddyUsage() : undefined
+      const persistUsage = (type: string, raw: unknown, local?: CodeBuddyUsage): Promise<void> => {
         const usage = normalizeTokenUsage(raw)
-        return appendFile(eventFile, JSON.stringify({ type, usage: {
-          inputTokens: usage.input, outputTokens: usage.output, cachedReadTokens: usage.cache
+        const reported = type === 'acp.result' ? codeBuddy?.totals(local) : undefined
+        return appendFile(eventFile, JSON.stringify({ type, model: reported?.model, usage: {
+          inputTokens: usage.input ?? reported?.input, outputTokens: usage.output ?? reported?.output,
+          cachedReadTokens: usage.cache ?? reported?.cache, credits: reported?.credits
         } }) + '\n')
       }
 
@@ -1181,6 +1185,9 @@ export class BuddyRunner {
           onContentDelta: (text) => {
             outputText += text
             live?.delta(text, 'acp')
+          },
+          onUsageMeta: (meta, source) => {
+            if (!source || source === sessionId) codeBuddy?.observe(meta)
           },
           onUsage: (usage) => {
             usageWrites = usageWrites.then(() => persistUsage('acp.usage', usage))
@@ -1207,7 +1214,9 @@ export class BuddyRunner {
       // Persist the completed turn even when the agent omits usage. Never
       // persist the whole response: extensions may contain sensitive data.
       await usageWrites
-      await persistUsage('acp.result', promptResult.usage)
+      const history = codeBuddy && await readCodeBuddyRounds(sessionId,
+        [{ runId, start: startedAtMs, end: Date.now() + 1 }], launcher.env?.CODEBUDDY_CONFIG_DIR)
+      await persistUsage('acp.result', promptResult.usage, history?.get(runId))
 
       if (isAcpPromptContextOverflow(promptResult)) {
         throw new Error(describeAcpPromptOverflow(promptResult))

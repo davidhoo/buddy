@@ -66,6 +66,25 @@ describe('MessageBubble completed task stats', () => {
     expect(screen.getAllByText('1,108,736').length).toBeGreaterThan(0)
   })
 
+  it('shows reported CodeBuddy Credit separately from USD, including zero', () => {
+    const data = stats(100)
+    data.actors.push({ ...data.actors[0], actor: 'codebuddy', credits: 0, creditsAvailable: true })
+    data.actors[0].costUsd = 1.25
+    data.totalCostUsd = 1.25
+    data.totalCredits = 0
+    data.creditsAvailable = true
+    mocks.useTaskStats.mockReturnValue({ data })
+    const entry: TranscriptEntry = {
+      role: 'system', content: 'done', ts: '2026-12-26T06:00:00Z',
+      meta: { kind: 'round_notice', done_reason: 'dual_break_confirmed' }
+    }
+    render(<MessageBubble entry={entry} taskId="demo" workspaceKey="workspace-a" />)
+    expect(screen.getByRole('columnheader', { name: 'Credit' })).toBeTruthy()
+    expect(screen.getAllByText('0')).toHaveLength(2)
+    expect(screen.getAllByText(/\$1\.25/)).toHaveLength(2)
+    expect(screen.queryByText(/\$0\.00/)).toBeNull()
+  })
+
   it('falls back to the persisted snapshot when recomputation has no data', () => {
     mocks.useTaskStats.mockReturnValue({ data: null })
     const entry: TranscriptEntry = {

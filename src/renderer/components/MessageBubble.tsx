@@ -370,6 +370,7 @@ function RoundEventsDetails({taskId,runId,workspaceKey,actor,elapsedMs,finalText
         <>{data?.events.length?<div className="round-events-content"><div className="round-events-timeline">{data.events.map((entry,i)=><RoundEventItem key={i} entry={entry} lang={lang}/>)}</div></div>:<div className="round-events-empty">{t('turn.empty')}</div>}{fallback}</>}
     {data&&<div className="round-events-stats">
       <span>{t('taskStats.round')}: {t('taskStats.input')} {formatUsage(data.inputTokens,data.tokenAvailability?.input,t)} · {t('taskStats.output')} {formatUsage(data.outputTokens,data.tokenAvailability?.output,t)} · {t('taskStats.cache')} {formatUsage(data.cacheReadTokens,data.tokenAvailability?.cache,t)}</span>
+      {data.credits != null && <span>{t('taskStats.credits')}: {formatCredits(data.credits)}</span>}
       {data.costUsd!=null&&<span>{t('taskStats.cost')}: {formatCost(data.costUsd)}</span>}
       {data.rawLogPath&&<button type="button" className="text-accent underline" onClick={()=>window.api.openPath(data.rawLogPath!).catch(error=>window.alert(String(error)))}>{t('taskStats.rawLog')}</button>}
       {(elapsedMs!=null||data.durationMs!=null)&&<span>{formatTurnDuration(elapsedMs??data.durationMs,t)}</span>}
@@ -382,6 +383,9 @@ function formatUsage(value:number,available:boolean|undefined,t:ReturnType<typeo
   if(available===true)return value.toLocaleString()
   return value>0?value.toLocaleString()+'*':t('taskStats.unavailable')
 }
+function formatCredits(value: number): string {
+  return value.toLocaleString(undefined, { maximumFractionDigits: 2 })
+}
 function formatCost(value:number):string{return value.toLocaleString(undefined,{style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:4})}
 
 function TaskDoneStats({ stats }: { stats: TaskStats }) {
@@ -391,6 +395,7 @@ function TaskDoneStats({ stats }: { stats: TaskStats }) {
   if (!stats || stats.actors.length === 0) return null
 
   const formatTokens=(value:number,available?:boolean)=>formatUsage(value,available,t)
+  const showCredits = stats.totalCredits != null
   const showCost=stats.totalCostUsd!=null||stats.actors.some(a=>a.costUsd!=null)
 
 
@@ -406,6 +411,7 @@ function TaskDoneStats({ stats }: { stats: TaskStats }) {
             <th>{t('taskStats.cache')}</th>
             <th>{t('taskStats.duration')}</th>
             <th>{t('taskStats.rounds')}</th>
+            {showCredits && <th>{t('taskStats.credits')}</th>}
             {showCost&&<th>{t('taskStats.cost')}</th>}
           </tr>
         </thead>
@@ -419,6 +425,7 @@ function TaskDoneStats({ stats }: { stats: TaskStats }) {
               <td className="task-done-stats-num">{formatTokens(a.cacheReadTokens, a.tokenAvailability?.cache)}</td>
               <td>{formatDuration(a.durationMs)}</td>
               <td className="task-done-stats-num">{a.rounds}</td>
+              {showCredits && <td className="task-done-stats-num">{a.credits == null ? '—' : formatCredits(a.credits) + (a.creditsAvailable ? '' : '*')}</td>}
               {showCost&&<td>{a.costUsd==null?t('taskStats.unavailable'):formatCost(a.costUsd)+(a.costAvailable?'':'*')}</td>}
             </tr>
           ))}
@@ -430,12 +437,13 @@ function TaskDoneStats({ stats }: { stats: TaskStats }) {
             <td className="task-done-stats-num">{formatTokens(stats.totalCacheReadTokens, stats.tokenAvailability?.cache)}</td>
             <td>{formatDuration(stats.totalDurationMs)}</td>
             <td className="task-done-stats-num">{stats.totalRounds}</td>
+            {showCredits && <td className="task-done-stats-num">{formatCredits(stats.totalCredits!) + (stats.creditsAvailable ? '' : '*')}</td>}
             {showCost&&<td>{stats.totalCostUsd==null?t('taskStats.unavailable'):formatCost(stats.totalCostUsd)+(stats.costAvailable?'':'*')}</td>}
           </tr>
         </tbody>
       </table>
       <div className="task-done-stats-note">{t('taskStats.reported')}</div>
-      {(!stats.tokenAvailability||Object.values(stats.tokenAvailability).some(v => !v)||(showCost&&!stats.costAvailable)) && (
+      {(!stats.tokenAvailability||Object.values(stats.tokenAvailability).some(v => !v)||(showCost&&!stats.costAvailable)||(showCredits&&!stats.creditsAvailable)) && (
         <div className="task-done-stats-note">{t('taskStats.incomplete')}</div>
       )}
     </div>

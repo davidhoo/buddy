@@ -24,6 +24,7 @@ export interface AcpPromptHandlers {
   onThinkingDelta?: (thinking: string) => void
   onToolCall?: (id: string, name: string, input: Record<string, unknown>) => void
   onToolResult?: (id: string, result: unknown, isError?: boolean) => void
+  onUsageMeta?: (meta: Record<string, unknown>, sessionId?: string) => void
   onUsage?: (usage: Record<string, unknown>) => void
   onBreak?: (reason?: string) => void
   /**
@@ -159,6 +160,10 @@ export class AcpClient {
 
         const sessionUpdate = update.sessionUpdate
         // usage_update.used/size describe context occupancy, not billed tokens.
+        if (sessionUpdate === 'usage_update' && update._meta && typeof update._meta === 'object') {
+          handlers.onUsageMeta?.(update._meta as Record<string, unknown>,
+            typeof data?.sessionId === 'string' ? data.sessionId : undefined)
+        }
         if (update.usage && typeof update.usage === 'object') {
           handlers.onUsage?.(update.usage as Record<string, unknown>)
         }

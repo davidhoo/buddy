@@ -424,6 +424,7 @@ export interface TokenAvailability {
 }
 
 export interface RoundEventSummary {
+  credits?: number
   timeline?: import('./live-reply').LiveReply
   rawLogPath?:string
   modelSource?:'reported'|'inferred'
@@ -439,6 +440,8 @@ export interface RoundEventSummary {
 }
 
 export interface TaskActorStats {
+  credits?: number
+  creditsAvailable?: boolean
   costAvailable?:boolean
   modelSource?:'reported'|'inferred'
   tokenAvailability?: TokenAvailability
@@ -454,6 +457,8 @@ export interface TaskActorStats {
 
 export interface TaskStatsRange {afterRound?:number;throughRound?:number}
 export interface TaskStats {
+  totalCredits?: number
+  creditsAvailable?: boolean
   costAvailable?:boolean
   tokenAvailability?: TokenAvailability
   actors: TaskActorStats[]

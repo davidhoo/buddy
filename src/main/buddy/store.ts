@@ -36,6 +36,7 @@ import { normalizeGlobalSettings, normalizeLauncher, normalizeLaunchers } from '
 import { AGENT_RECIPES } from '../../shared/agents'
 import { validateTaskId } from '../../shared/task-id'
 import { canonicalRepoRoot, createBuddyPaths, taskDir, workspaceKeyForRepo } from './paths'
+import { readCodeBuddyRounds, type UsageWindow } from './codebuddy-usage'
 import { normalizeTokenUsage } from './token-usage'
 import { redactJsonValue } from './redact'
 import { detectModelFromConfig } from './model-detect'
@@ -449,7 +450,51 @@ export class BuddyStore {
     return join(this.taskDirectory(taskId, workspaceKey), 'transcript.jsonl')
   }
 
-  async getRoundEvents(taskId: string, runId: string, workspaceKey: string, actor?: string, command?: string, includeTimeline = true): Promise<RoundEventSummary | null> {
+  private async codeBuddyHistory(taskId: string, workspaceKey: string, transcript?: TranscriptEntry[]) {
+    const session = await this.actorSessionId(taskId, workspaceKey, 'codebuddy')
+    const windows: UsageWindow[] = []
+    if (session) {
+      // Use the whole transcript even for a stage query to reject ambiguous matches.
+      for (const entry of transcript ?? await this.readTranscriptJsonl(taskId, workspaceKey)) {
+        const meta = entry.meta
+        if (entry.role !== 'codebuddy' || typeof meta?.run_id !== 'string' ||
+            typeof meta.elapsed_ms !== 'number' || meta.elapsed_ms <= 0) continue
+        const end = Date.parse(entry.ts)
+        // Buddy timestamps are truncated to seconds, CodeBuddy uses milliseconds.
+        if (Number.isFinite(end)) windows.push({ runId: meta.run_id, start: end - meta.elapsed_ms, end: end + 1000 })
+      }
+    }
+    const settings = await this.readTaskSettings(taskId, workspaceKey).catch(() => undefined)
+    return readCodeBuddyRounds(session, windows, settings?.launchers?.codebuddy?.env?.CODEBUDDY_CONFIG_DIR)
+  }
+
+  async getRoundEvents(taskId: string, runId: string, workspaceKey: string, actor?: string, command?: string,
+    includeTimeline = true, history = () => this.codeBuddyHistory(taskId, workspaceKey)): Promise<RoundEventSummary | null> {
+    const summary = await this.readRoundEvents(taskId, runId, workspaceKey, actor, command, includeTimeline)
+    if (actor !== 'codebuddy' || (summary?.credits != null && summary.tokenAvailability?.input &&
+        summary.tokenAvailability.output && summary.tokenAvailability.cache)) return summary
+
+    // Enrich a copy outside the event-file cache: a session file can appear or
+    // grow independently. Never add local counters to already reported totals.
+    const usage = (await history()).get(runId)?.totals()
+    if (!usage) return summary
+    const available = summary?.tokenAvailability
+    return {
+      runId, events: [], ...summary,
+      inputTokens: summary && available?.input ? summary.inputTokens : usage.input ?? summary?.inputTokens ?? 0,
+      outputTokens: summary && available?.output ? summary.outputTokens : usage.output ?? summary?.outputTokens ?? 0,
+      cacheReadTokens: summary && available?.cache ? summary.cacheReadTokens : usage.cache ?? summary?.cacheReadTokens ?? 0,
+      tokenAvailability: {
+        input: available?.input || usage.input != null,
+        output: available?.output || usage.output != null,
+        cache: available?.cache || usage.cache != null
+      },
+      credits: summary?.credits ?? usage.credits,
+      ...(usage.model && summary?.modelSource !== 'reported' ? { model: usage.model, modelSource: 'reported' as const } : {})
+    }
+  }
+
+  private async readRoundEvents(taskId: string, runId: string, workspaceKey: string, actor?: string, command?: string, includeTimeline = true): Promise<RoundEventSummary | null> {
     if(!/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,199}$/.test(runId)||runId.includes('..'))throw Error('Invalid run ID')
     const dir = this.taskDirectory(taskId, workspaceKey)
     const eventsPath = join(dir, 'artifacts', `${runId}-events.jsonl`)
@@ -483,6 +528,7 @@ export class BuddyStore {
     let cacheReadTokens = 0
     let durationMs: number | undefined
     let costUsd: number | undefined
+    let credits: number | undefined
     let model: string | undefined
     const tokenAvailability = { input: false, output: false, cache: false }
     let firstTs: number | undefined
@@ -502,6 +548,9 @@ export class BuddyStore {
       if (event.type === 'acp.result' || event.type === 'acp.usage' || event.type === 'turn.completed') {
         // Final turn counters supersede streamed snapshots; do not add both.
         const usage = normalizeTokenUsage(event.usage)
+        if (actor === 'codebuddy' && typeof event.model === 'string') model = event.model
+        const credit = objectValue(event.usage)?.credits
+        if (actor === 'codebuddy' && typeof credit === 'number' && Number.isFinite(credit) && credit >= 0) credits = credit
         if (usage.input != null) inputTokens = usage.input
         if (usage.output != null) outputTokens = usage.output
         if (usage.cache != null) cacheReadTokens = usage.cache
@@ -787,7 +836,7 @@ export class BuddyStore {
     }
 
     if (!timeline && replay?.current()?.segments?.length) timeline=replay.current()
-    const summary:RoundEventSummary={ runId, events, tokenAvailability, inputTokens, outputTokens, cacheReadTokens, durationMs, costUsd, model, ...(model?{modelSource:reportedModel?'reported' as const:'inferred' as const}:{}), ...(timeline?{timeline}:{}), ...(includeTimeline&&raw.trim()?{rawLogPath:eventsPath}:{}) }
+    const summary:RoundEventSummary={ runId, events, tokenAvailability, inputTokens, outputTokens, cacheReadTokens, durationMs, costUsd, credits, model, ...(model?{modelSource:reportedModel?'reported' as const:'inferred' as const}:{}), ...(timeline?{timeline}:{}), ...(includeTimeline&&raw.trim()?{rawLogPath:eventsPath}:{}) }
     if(!includeTimeline&&usageSignature){
       const compact={...summary,events:[]}
       this.roundUsageCache.delete(usageKey);this.roundUsageCache.set(usageKey,{signature:usageSignature,summary:compact})
@@ -849,6 +898,8 @@ export class BuddyStore {
     if (actorRuns.size === 0) return null
 
     const actors: TaskActorStats[] = []
+    let history: ReturnType<typeof readCodeBuddyRounds> | undefined
+    const getHistory = () => history ??= this.codeBuddyHistory(taskId, workspaceKey, transcript)
 
     for (const [actor, runs] of actorRuns) {
       let inputTokens = 0
@@ -857,13 +908,17 @@ export class BuddyStore {
       let durationMs = 0
       let costUsd: number | undefined
       let costAvailable=true
+      let credits: number | undefined
+      let creditsAvailable = true
       let model: string | undefined
       let modelSource:TaskActorStats['modelSource']
 
       const tokenAvailability = { input: true, output: true, cache: true }
       for (const run of runs) {
         durationMs += run.elapsedMs
-        const summary = await this.getRoundEvents(taskId, run.runId, workspaceKey, actor, undefined, false)
+        const summary = await this.getRoundEvents(taskId, run.runId, workspaceKey, actor, undefined, false, getHistory)
+        if (summary?.credits != null) credits = (credits ?? 0) + summary.credits
+        else creditsAvailable = false
         for (const key of ['input', 'output', 'cache'] as const) {
           tokenAvailability[key] &&= summary?.tokenAvailability?.[key] ?? false
         }
@@ -917,6 +972,7 @@ export class BuddyStore {
       actors.push({
         tokenAvailability,
         costAvailable,
+        ...(credits != null ? { credits: Math.round(credits * 100) / 100, creditsAvailable } : {}),
         actor,
         model,
         modelSource,
@@ -934,6 +990,7 @@ export class BuddyStore {
     const totalCacheReadTokens = actors.reduce((s, a) => s + a.cacheReadTokens, 0)
     const totalDurationMs = actors.reduce((s, a) => s + a.durationMs, 0)
     const totalRounds = actors.reduce((s, a) => s + a.rounds, 0)
+    const codeBuddy = actors.find(a => a.actor === 'codebuddy')
     const hasCost = actors.some(a => a.costUsd != null)
     const totalCostUsd = hasCost ? actors.reduce((s, a) => s + (a.costUsd ?? 0), 0) : undefined
 
@@ -949,6 +1006,7 @@ export class BuddyStore {
       totalCacheReadTokens,
       totalDurationMs,
       totalCostUsd,
+      ...(codeBuddy?.credits != null ? { totalCredits: codeBuddy.credits, creditsAvailable: codeBuddy.creditsAvailable } : {}),
       costAvailable:actors.every(a=>a.costAvailable===true),
       totalRounds
     }
