@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.1.3] - 2026-12-26
+
+### Changed
+- 正式发版迁移到 GitHub Actions：推送版本 Tag 自动构建 Apple Silicon 与 Intel 安装包、强制签名并回下载校验，先上传安装包和源码包、最后上传自动更新清单；全部验证通过后才发布。
+- 更新 README 与项目官网，补齐 2.1 系列的实时会话、工具时间线、任务预算与恢复、全局搜索和归档、CodeBuddy 用量统计等功能说明与下载入口。
+- 发布重试保护：仅允许重试未发布的 Draft，避免覆盖已发布版本；版本号与 Tag 必须匹配，发布前核对七个远端附件与本地构建内容。
+
+---
+
 ## [2.1.2] - 2026-12-26
 
 ### Added
@@ -971,3 +980,5 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 [1.0.4]: https://github.com/davidhoo/buddy/releases/tag/v1.0.4
 [1.0.3]: https://github.com/davidhoo/buddy/releases/tag/v1.0.3
 [1.0.0]: https://github.com/davidhoo/buddy/releases/tag/v1.0.0
+
+[2.1.3]: https://github.com/davidhoo/buddy/releases/tag/v2.1.3

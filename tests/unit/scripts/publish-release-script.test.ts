@@ -67,6 +67,7 @@ set -euo pipefail
 printf 'gh %s\n' "$*" >> "$EVENT_LOG"
 if [ "\${1:-}" = "release" ] && [ "\${2:-}" = "view" ]; then
   [ "\${GH_RELEASE_EXISTS:-1}" = "1" ]
+  echo "\${GH_IS_DRAFT:-true}"
   exit
 fi
 if [ "\${1:-}" = "release" ] && [ "\${2:-}" = "edit" ] && [[ " $* " = *" --draft=false "* ]]; then
@@ -174,14 +175,41 @@ describe('publish-release.sh', () => {
     expect(releaseScript).not.toContain('gh release create')
   })
 
-  it('commits the package.json version bump before creating source archives', async () => {
+  it('archives the checked out commit without modifying git history or pushing tags', async () => {
     const releaseScript = await readFile(join(repoRoot, 'scripts/release.sh'), 'utf8')
-    const commitIdx = releaseScript.indexOf('git commit -m "chore: release ${VERSION}"')
-    const archiveIdx = releaseScript.indexOf('git archive --format=tar.gz')
+    expect(releaseScript).toContain('git archive --format=tar.gz')
+    expect(releaseScript).not.toMatch(/git (commit|push|tag) /)
+  })
 
-    expect(commitIdx).toBeGreaterThan(-1)
-    expect(archiveIdx).toBeGreaterThan(-1)
-    expect(commitIdx).toBeLessThan(archiveIdx)
+  it('rejects tag drift and never publishes from main', async () => {
+    const version = 'v' + JSON.parse(await readFile(join(repoRoot, 'package.json'), 'utf8')).version
+    const scriptPath = join(repoRoot, 'scripts/release.sh')
+    const env = { ...process.env, GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'davidhoo/buddy',
+      GITHUB_SHA: spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim() }
+    for (const [ref, message] of [
+      ['refs/tags/v0.0.0', 'Tag does not match'],
+      ['refs/heads/main', 'Publishing requires a version tag']
+    ]) {
+      const result = spawnSync('bash', [scriptPath, version, '--publish'], {
+        env: { ...env, GITHUB_REF: ref }, encoding: 'utf8', cwd: repoRoot
+      })
+      expect(result.status).not.toBe(0)
+      expect(result.stderr).toContain(message)
+    }
+  })
+
+  it('never edits or uploads to an already public release', async () => {
+    const fixture = await makeFixture()
+    const result = runScript(fixture, { GH_IS_DRAFT: 'false' })
+    expect(result.status).not.toBe(0)
+    expect(result.stderr).toContain('Refusing to overwrite')
+    expect(await eventLines(fixture)).toHaveLength(1)
+  })
+
+  it('rejects a placeholder as the only release note', async () => {
+    const fixture = await makeFixture()
+    await writeFile(fixture.changelog, '## [9.9.9] - 2026-12-26\n### Changed\n- Release v9.9.9\n')
+    expect(runScript(fixture).status).not.toBe(0)
   })
 
   it('creates a missing release as draft and publishes only after verification', async () => {
@@ -208,7 +236,7 @@ describe('publish-release.sh', () => {
     expect(publishIndex).toBeGreaterThan(verifyIndex)
   })
 
-  it('syncs CHANGELOG notes when moving an existing release back to draft', async () => {
+  it('syncs CHANGELOG notes when retrying a draft', async () => {
     const fixture = await makeFixture()
 
     const result = runScript(fixture)
@@ -237,7 +265,7 @@ describe('publish-release.sh', () => {
     expect(result.stderr).toMatch(/no entry for \[9\.9\.9\]/i)
   })
 
-  it('moves an existing release to draft before clobbering assets', async () => {
+  it('checks draft status before replacing draft assets', async () => {
     const fixture = await makeFixture()
 
     const result = runScript(fixture)

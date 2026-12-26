@@ -20,6 +20,9 @@ REQUIRED_ASSETS=(
   "Buddy-${PACKAGE_VERSION}.dmg"
   "latest-mac.yml"
 )
+if [[ -n "${VERIFY_LOCAL_RELEASE_DIR:-}" ]]; then
+  REQUIRED_ASSETS+=("buddy-${VERSION}-source.tar.gz" "buddy-${VERSION}-source.zip")
+fi
 
 DOWNLOAD_ARGS=(release download "$VERSION" --repo "$GITHUB_REPO" --dir "$DOWNLOAD_DIR")
 for asset in "${REQUIRED_ASSETS[@]}"; do
@@ -32,6 +35,9 @@ gh "${DOWNLOAD_ARGS[@]}"
 for asset in "${REQUIRED_ASSETS[@]}"; do
   [ -f "${DOWNLOAD_DIR}/${asset}" ] \
     || { echo "Missing downloaded release asset: ${asset}" >&2; exit 1; }
+  if [[ -n "${VERIFY_LOCAL_RELEASE_DIR:-}" ]]; then
+    cmp "${VERIFY_LOCAL_RELEASE_DIR}/${asset}" "${DOWNLOAD_DIR}/${asset}" || { echo "Downloaded asset mismatch: ${asset}" >&2; exit 1; }
+  fi
 done
 
 echo ">> Verifying downloaded ${VERSION} assets..."

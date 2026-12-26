@@ -1,33 +1,48 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# =============================================================================
-# Buddy — Local Release Script
-#
-# Usage: scripts/release.sh <version>
-#   e.g.  scripts/release.sh v1.2.0
-#
-# Prerequisites:
-#   - gh CLI authenticated (brew install gh && gh auth login)
-#   - Rosetta installed for x64 cross-build (softwareupdate --install-rosetta)
-#   - CSC_NAME set to an Apple Development signing identity
-#
-# Flow:
-#   pre-check → bump version → forced signing → local verification
-#   → commit version bump → source archives from that commit → tag/push
-#   → Draft upload → remote verification → publish/latest-feed verification
-# =============================================================================
+# The workflow builds with the signing key, then publishes without it.
+VERSION="${1:?Usage: release.sh vX.Y.Z --check|--build|--publish}"
+MODE="${2:?Specify --check, --build or --publish}"
+GITHUB_REPO=davidhoo/buddy
+cd "$(dirname "$0")/.."
+fail() { echo "$*" >&2; exit 1; }
 
-VERSION="${1:?Usage: release.sh <version>  e.g. release.sh v1.2.0}"
+[[ "$VERSION" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]] || fail "Invalid version: $VERSION"
 PACKAGE_VERSION="${VERSION#v}"
+[[ "$(node -p "require('./package.json').version")" == "$PACKAGE_VERSION" ]] || fail "package.json version mismatch"
+bash scripts/release-notes.sh "$PACKAGE_VERSION" CHANGELOG.md >/dev/null
 
-# --- Resolve project root (script may be run from any directory) ---
-PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$PROJECT_ROOT"
+if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+  [[ "$GITHUB_REPOSITORY" == "$GITHUB_REPO" ]] || fail "Unexpected repository"
+  [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || fail "Unexpected checkout"
+  if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+    [[ "$GITHUB_REF" == "refs/tags/$VERSION" ]] || fail "Tag does not match package.json"
+    [[ "$(git rev-parse "$GITHUB_REF^{commit}")" == "$GITHUB_SHA" ]] || fail "Tag moved"
+  fi
+  [[ "$MODE" != --publish || "$GITHUB_REF" == "refs/tags/$VERSION" ]] || fail "Publishing requires a version tag"
+  git merge-base --is-ancestor HEAD refs/remotes/origin/main || fail "Commit must be on main"
+fi
 
-# --- Prerequisites ---
-command -v gh >/dev/null \
-  || { echo "gh not found. Install: brew install gh && gh auth login" >&2; exit 1; }
+case "$MODE" in
+  --check) exit 0 ;;
+  --publish)
+    [[ "${GITHUB_ACTIONS:-}" == true ]] || fail "Publishing requires a version tag on Actions"
+    remote_sha="$(gh api "repos/$GITHUB_REPO/commits/$VERSION" --jq .sha)"
+    [[ "$remote_sha" == "$GITHUB_SHA" ]] || fail "Remote tag changed"
+    latest="$(gh api "repos/$GITHUB_REPO/releases/latest" --jq .tag_name)"
+    node - "$VERSION" "$latest" <<'NODE'
+const [next, current] = process.argv.slice(2)
+if (!/^v[0-9]+[.][0-9]+[.][0-9]+$/.test(current) ||
+    next.localeCompare(current, 'en', { numeric: true }) <= 0) {
+  throw Error(next + ' must be newer than ' + current)
+}
+NODE
+    bash scripts/publish-release.sh "$VERSION" "$GITHUB_REPO"
+    exit 0 ;;
+  --build) ;;
+  *) fail "Unknown mode: $MODE" ;;
+esac
 
 # --- Signing pre-check ---
 : "${CSC_NAME:?Set CSC_NAME to the Apple Development signing identity}"
@@ -40,42 +55,6 @@ security find-identity -v -p codesigning \
   | grep -F -- "\"${CSC_NAME}\"" >/dev/null \
   || { echo "Signing identity not found or invalid: ${CSC_NAME}" >&2; exit 1; }
 
-# --- Config ---
-PACKAGE_NAME="buddy"
-
-# --- Derive GitHub info from remote (prefer upstream to match gh) ---
-if git remote get-url upstream >/dev/null 2>&1; then
-  REMOTE_NAME="upstream"
-else
-  REMOTE_NAME="origin"
-fi
-REMOTE_URL="$(git remote get-url "$REMOTE_NAME")"
-
-# Extract GitHub repo (owner/repo) from remote URL
-if [[ "$REMOTE_URL" == git@github.com:* ]]; then
-  GITHUB_REPO="${REMOTE_URL#git@github.com:}"
-  GITHUB_REPO="${GITHUB_REPO%.git}"
-elif [[ "$REMOTE_URL" == https://github.com/* ]]; then
-  GITHUB_REPO="${REMOTE_URL#https://github.com/}"
-  GITHUB_REPO="${GITHUB_REPO%.git}"
-elif [[ "$REMOTE_URL" == ssh://git@github.com/* ]]; then
-  GITHUB_REPO="${REMOTE_URL#ssh://git@github.com/}"
-  GITHUB_REPO="${GITHUB_REPO%.git}"
-else
-  echo "Cannot parse GitHub remote URL: $REMOTE_URL" >&2; exit 1
-fi
-
-echo "=== Buddy Release ${VERSION} ==="
-echo "GitHub: ${GITHUB_REPO}"
-echo "Remote: ${REMOTE_NAME} ($(git remote get-url "$REMOTE_NAME"))"
-echo ""
-
-# --- 1. Bump version in package.json ---
-echo ">> Bumping version to ${PACKAGE_VERSION}..."
-node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));p.version='${PACKAGE_VERSION}';fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\n')"
-echo "   Version set to ${PACKAGE_VERSION} ✓"
-
-# --- 2. Build (forced signing, no notarization) ---
 echo ">> Building with forced code signing..."
 pnpm build
 pnpm clean:release
@@ -83,7 +62,7 @@ pnpm clean:release
 CODESIGN_SHIM_DIR="$(mktemp -d "${TMPDIR:-/tmp}/buddy-codesign-shim.XXXXXX")"
 cleanup_codesign_shim() { rm -rf "$CODESIGN_SHIM_DIR"; }
 trap cleanup_codesign_shim EXIT
-install -m 755 "$PROJECT_ROOT/scripts/codesign-with-tsa-retry.sh" "$CODESIGN_SHIM_DIR/codesign"
+install -m 755 scripts/codesign-with-tsa-retry.sh "$CODESIGN_SHIM_DIR/codesign"
 CUSTOM_DMGBUILD_PATH="$(sh scripts/prepare-dmgbuild.sh)" \
   PATH="${CODESIGN_SHIM_DIR}:${PATH}" \
   CSC_IDENTITY_AUTO_DISCOVERY=false \
@@ -95,64 +74,12 @@ cleanup_codesign_shim
 trap - EXIT
 echo "   Build complete ✓"
 
-# --- 3. Verify release signing ---
+# Verify signed files before packaging sources.
 echo ">> Verifying release signing..."
 bash scripts/verify-release-signing.sh "$PACKAGE_VERSION"
 echo "   Signing verified ✓"
 
-# --- 4. Verify artifacts present ---
-echo ">> Verifying artifacts..."
-EXPECTED_FILES=(
-  "release/Buddy-${PACKAGE_VERSION}-arm64.dmg"
-  "release/Buddy-${PACKAGE_VERSION}.dmg"
-  "release/Buddy-${PACKAGE_VERSION}-arm64-mac.zip"
-  "release/Buddy-${PACKAGE_VERSION}-mac.zip"
-  "release/latest-mac.yml"
-)
-for f in "${EXPECTED_FILES[@]}"; do
-  [ -f "$f" ] || { echo "Missing: ${f}" >&2; exit 1; }
-done
-echo "   All artifacts present ✓"
 
-# --- 5. Commit version bump before source archives (skip commit if tag exists) ---
-# git archive uses the committed tree, not the working copy. Archive only after
-# package.json is committed so source tarballs match the release version.
-if git tag --list "$VERSION" | grep -q .; then
-  echo ">> Tag ${VERSION} already exists, skipping version commit ✓"
-else
-  echo ">> Committing version bump..."
-  git add package.json
-  git diff --cached --quiet || git commit -m "chore: release ${VERSION}"
-  echo "   Version commit ready ✓"
-fi
-
-# --- 6. Create source archives from HEAD (includes the version bump) ---
-echo ">> Creating source archives..."
-git archive --format=tar.gz --prefix="buddy-${VERSION}/" HEAD \
-  > "release/buddy-${VERSION}-source.tar.gz"
-git archive --format=zip --prefix="buddy-${VERSION}/" -o "release/buddy-${VERSION}-source.zip" HEAD
-echo "   Source archives created ✓"
-
-# --- 7. Tag and push (skip if tag already exists) ---
-if git tag --list "$VERSION" | grep -q .; then
-  echo ">> Tag ${VERSION} already exists, skipping tag/push ✓"
-else
-  echo ">> Pushing tag ${VERSION}..."
-  git tag "$VERSION"
-  git push "$REMOTE_NAME" main "$VERSION"
-  # Also push to origin if it's a different remote (keep fork in sync)
-  if [ "$REMOTE_NAME" != "origin" ] && git remote get-url origin >/dev/null 2>&1; then
-    echo "   Also pushing to origin (fork sync)..."
-    git push origin main "$VERSION" || true
-  fi
-  echo "   Tag pushed ✓"
-fi
-
-# --- 8. Publish through the verified Draft gate ---
-echo ">> Publishing verified GitHub Release..."
-bash scripts/publish-release.sh "$VERSION" "$GITHUB_REPO"
-
-echo ""
-echo "=== Release ${VERSION} published! ==="
-echo "  GitHub:   https://github.com/${GITHUB_REPO}/releases/tag/${VERSION}"
-echo "  Remote:   ${REMOTE_NAME}"
+# Package sources from the exact checked-out release commit.
+git archive --format=tar.gz --prefix="buddy-${VERSION}/" HEAD -o "release/buddy-${VERSION}-source.tar.gz"
+git archive --format=zip --prefix="buddy-${VERSION}/" HEAD -o "release/buddy-${VERSION}-source.zip"

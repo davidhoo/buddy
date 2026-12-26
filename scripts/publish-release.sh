@@ -40,36 +40,21 @@ cleanup_notes() {
 }
 trap cleanup_notes EXIT
 
-awk -v ver="$PACKAGE_VERSION" '
-  $0 ~ "^## \\[" ver "\\]" { found = 1 }
-  found && /^---$/ { exit }
-  found && $0 ~ /^## \[/ && $0 !~ "^## \\[" ver "\\]" { exit }
-  found { print }
-' "$CHANGELOG_FILE" > "$NOTES_FILE"
-
-if [ ! -s "$NOTES_FILE" ]; then
-  echo "CHANGELOG.md has no entry for [${PACKAGE_VERSION}]; refuse placeholder release notes" >&2
-  exit 1
-fi
-if ! grep -qE "^## \[${PACKAGE_VERSION}\]" "$NOTES_FILE"; then
-  echo "Extracted release notes do not start with ## [${PACKAGE_VERSION}]" >&2
-  exit 1
-fi
-# Block the historical placeholder that shipped for v2.0.0 by accident.
-if grep -qxE "Release v?${PACKAGE_VERSION}" "$NOTES_FILE"; then
-  echo "Refuse placeholder release notes: Release ${VERSION}" >&2
-  exit 1
-fi
+bash scripts/release-notes.sh "$PACKAGE_VERSION" "$CHANGELOG_FILE" > "$NOTES_FILE"
 
 echo ">> Preparing Draft release ${VERSION} with CHANGELOG notes..."
-if gh release view "$VERSION" --repo "$GITHUB_REPO" >/dev/null 2>&1; then
+if draft="$(gh release view "$VERSION" --repo "$GITHUB_REPO" --json isDraft --jq .isDraft)"; then
+  if [[ "$draft" != true ]]; then
+    echo "Refusing to overwrite published release $VERSION" >&2
+    exit 1
+  fi
   gh release edit "$VERSION" \
     --repo "$GITHUB_REPO" \
     --title "Buddy ${VERSION}" \
     --notes-file "$NOTES_FILE" \
     --draft >/dev/null
 else
-  gh release create "$VERSION" \
+  gh release create "$VERSION" --verify-tag \
     --repo "$GITHUB_REPO" \
     --title "Buddy ${VERSION}" \
     --notes-file "$NOTES_FILE" \
@@ -104,7 +89,7 @@ echo ">> Uploading latest-mac.yml last..."
 gh release upload "$VERSION" "$LATEST_MAC_YML" --repo "$GITHUB_REPO" --clobber
 
 echo ">> Verifying assets downloaded from the Draft release..."
-bash "$VERIFY_PUBLISHED_RELEASE_SCRIPT" "$VERSION" "$GITHUB_REPO"
+VERIFY_LOCAL_RELEASE_DIR="$RELEASE_DIR" bash "$VERIFY_PUBLISHED_RELEASE_SCRIPT" "$VERSION" "$GITHUB_REPO"
 
 echo ">> Publishing verified release ${VERSION}..."
 PUBLICATION_ATTEMPTED=true

@@ -18,7 +18,7 @@ pnpm vitest run tests/unit/main/buddy-store.test.ts  # Single test file
 pnpm test:e2e               # E2E tests (Playwright)
 pnpm typecheck              # tsc --noEmit
 pnpm dist                   # Build + unsigned DMG
-pnpm release:signed         # Build + sign + notarize (needs CSC_NAME env)
+pnpm release:signed         # Build + sign + verify (needs CSC_NAME env; local only, no notarization)
 ```
 
 ## Architecture

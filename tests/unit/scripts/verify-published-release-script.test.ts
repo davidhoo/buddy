@@ -120,6 +120,26 @@ describe('verify-published-release.sh', () => {
     expect(verifyArgs.slice(1).join(' ')).toContain('buddy-release-verify.')
   })
 
+  it('checks all seven remote assets byte for byte for a new publication', async () => {
+    const fixture = await makeFixture()
+    await writeFile(join(fixture.remoteDir, 'buddy-v9.9.9-source.tar.gz'), 'source tar')
+    await writeFile(join(fixture.remoteDir, 'buddy-v9.9.9-source.zip'), 'source zip')
+    const localDir = join(fixture.root, 'local')
+    await mkdir(localDir)
+    for (const name of ['Buddy-9.9.9-arm64-mac.zip', 'Buddy-9.9.9-mac.zip',
+      'Buddy-9.9.9-arm64.dmg', 'Buddy-9.9.9.dmg', 'latest-mac.yml',
+      'buddy-v9.9.9-source.tar.gz', 'buddy-v9.9.9-source.zip']) {
+      await writeFile(join(localDir, name), await readFile(join(fixture.remoteDir, name)))
+    }
+    const env = { VERIFY_LOCAL_RELEASE_DIR: localDir }
+    expect(runScript(fixture, env).status).toBe(0)
+    const ghLog = await readFile(fixture.ghLog, 'utf8')
+    expect(ghLog).toContain('buddy-v9.9.9-source.tar.gz')
+    expect(ghLog).toContain('buddy-v9.9.9-source.zip')
+    await writeFile(join(localDir, 'buddy-v9.9.9-source.zip'), 'mismatch')
+    expect(runScript(fixture, env).stderr).toContain('Downloaded asset mismatch')
+  })
+
   it('fails before verification when GitHub download fails', async () => {
     const fixture = await makeFixture()
 

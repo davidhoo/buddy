@@ -209,6 +209,11 @@
   </div>
   <div class="card-grid card-grid-bento">
     <div class="card card-wide">
+      <div class="card-tag">Live Conversation</div>
+      <h3 class="card-title">实时会话与工具时间线</h3>
+      <p class="card-text">支持流式的 Agent 边输出边显示正文，命令、文件、状态、耗时、退出码与可展开结果按序呈现；仅整段返回的入口明确标注。</p>
+    </div>
+    <div class="card card-wide">
       <div class="card-tag">Session Persistence</div>
       <h3 class="card-title">会话持久化</h3>
       <p class="card-text">支持会话恢复的 Agent 可以保留跨轮次上下文，暂停后继续原任务</p>
@@ -232,6 +237,21 @@
       <div class="card-tag">Desktop Notifications</div>
       <h3 class="card-title">桌面通知</h3>
       <p class="card-text">任务完成、失败或暂停时推送系统通知，完成通知附带轮次、耗时与 Token 统计，不用全程盯屏</p>
+    </div>
+    <div class="card card-wide">
+      <div class="card-tag">Safe Automation</div>
+      <h3 class="card-title">预算与失败恢复</h3>
+      <p class="card-text">按轮次、时长和 Token 设置自动推进窗口；重复对话或预算到限自动暂停。明确额度恢复时间时可选择一次性重试，失败不等于审查确认。</p>
+    </div>
+    <div class="card">
+      <div class="card-tag">Usage &amp; Credit</div>
+      <h3 class="card-title">透明用量统计</h3>
+      <p class="card-text">查看本轮、阶段与累计的 Token、耗时及报告费用，CodeBuddy Credit 独立统计，未知用量明确标注。</p>
+    </div>
+    <div class="card">
+      <div class="card-tag">Search &amp; Archive</div>
+      <h3 class="card-title">跨工作区搜索与归档</h3>
+      <p class="card-text">搜索任务与历史正文并跳转对应回合，归档已结束任务保留历史；长会话采用增量加载和分页。</p>
     </div>
     <div class="card card-wide">
       <div class="card-tag">Instruction Queue</div>
@@ -283,7 +303,7 @@
       <p class="card-text">月之暗面出品，中文场景优化，自动检测 kimi-code/kimi-cli</p>
     </div>
   </div>
-  <p class="actors-note">还可发现 Cursor CLI、Antigravity CLI、DeepSeek Harness（dsh）、WeCode 等工具。可用入口与模型取决于本机安装和配置，也可接入遵循 Launcher Protocol 的自定义命令。</p>
+  <p class="actors-note">还可发现 Cursor CLI、Antigravity CLI、DeepSeek Harness（dsh）、CodeBuddy、WeCode 等工具。可用入口与模型取决于本机安装和配置，也可接入遵循 Launcher Protocol 的自定义命令。</p>
 </section>
 
 <section id="faq" class="section">
@@ -298,7 +318,7 @@
     </details>
     <details class="faq-item" open>
       <summary>任务什么时候会结束？</summary>
-      <p>采用「双确认结束」机制：执行方和审查方都必须发出 <code>type=break</code> 信号，任务才会转为 DONE。单方 break 不会终止任务，避免一方偷懒提前结束。</p>
+      <p>采用「双确认结束」机制：执行方和审查方都必须发出 <code>type=break</code> 信号，任务才会转为 DONE。单方 break 或 Agent 执行失败均不会视作任务完成。</p>
     </details>
     <details class="faq-item" open>
       <summary>崩溃或重启后任务还在吗？</summary>
@@ -322,7 +342,8 @@
     <a href="https://github.com/davidhoo/buddy/releases/latest" target="_blank" rel="noopener" class="btn btn-accent btn-lg">下载 macOS 版</a>
     <a href="https://github.com/davidhoo/buddy" target="_blank" rel="noopener" class="btn btn-outline-dark btn-lg">查看源码</a>
   </div>
-  <p class="download-note">最新发行版 v2.0.14 · macOS 13（Ventura）或更高版本 · Apple Silicon / Intel · Electron 45.2.2</p>
+  <p class="download-note">双架构 Apple Development 签名安装包，支持自动更新。<a href="https://github.com/davidhoo/buddy/blob/main/CHANGELOG.md" target="_blank" rel="noopener">查看更新日志</a></p>
+  <p class="download-note">最新稳定版见 GitHub Releases · macOS 13（Ventura）或更高版本 · Apple Silicon / Intel</p>
 </section>
 
 </main>

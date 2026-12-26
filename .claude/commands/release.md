@@ -38,9 +38,9 @@ Execute the full release process for version `$ARGUMENTS`. Follow these steps in
 - Run `git tag --list "$ARGUMENTS"` to check if the tag already exists
 - Run `gh release view "$ARGUMENTS" 2>/dev/null` to check if the GitHub Release already exists
 - If the tag already exists, this is a **re-run** scenario. Tell the user clearly that tag/release already exists and ask:
-  - If they want to continue with build + deploy only (skip version bump, commit, tag, push, and Release creation)
+  - If they want to rerun the failed GitHub Actions release for that exact tag (only if the Release is still draft or absent)
   - Or if they want to abort
-- If continuing a re-run, skip directly to Step 7
+- If continuing a re-run, skip directly to Step 8; never change the existing tag or overwrite a public Release.
 
 ### Step 4: Generate changelog
 
@@ -102,32 +102,19 @@ Execute the full release process for version `$ARGUMENTS`. Follow these steps in
 - `git push $PUSH_REMOTE main $ARGUMENTS`
 - If `$PUSH_REMOTE` is `upstream` AND `origin` also exists, also push to origin: `git push origin main $ARGUMENTS`
 
-### Step 8: Create GitHub Release (optional draft shell)
+### Step 8: GitHub Actions builds and publishes
 
-- Prefer letting `scripts/publish-release.sh` (via Step 9) create/update the Draft and set notes from `CHANGELOG.md`.
-- If you create the Release early, notes **must** still be the full Keep a Changelog section for this version (same content as Step 4 / `CHANGELOG.md`), never a placeholder like `Release vX.Y.Z`.
-- Required shape:
-  ```markdown
-  ## [X.Y.Z] - YYYY-MM-DD
+- The tag triggers `Release macOS` automatically. Do not run local publishing scripts or create/upload Release assets manually.
+- For an existing failed, unpublished tag, retry the failed Actions run, or dispatch `release.yml` on that tag with `publish=true`.
+- Verify-only trial: dispatch from an allowed trusted main ref with `publish=false`; it must never publish.
+- Monitor the exact run with `gh run list --workflow release.yml` and `gh run watch <run-id> --exit-status`.
+- Never proceed past failed signing, tests, remote verification, or feed verification.
 
-  ### Added
-  - …
+### Step 9: Verify the release
 
-  ### Fixed
-  - …
-  ```
-- When creating early, write notes to a temp file and use `--notes-file` (and `--draft`):
-  ```bash
-  echo "$CHANGELOG" > /tmp/release-notes-$VERSION.md
-  gh release create "$ARGUMENTS" --repo $GITHUB_REPO --title "Buddy $ARGUMENTS" --notes-file /tmp/release-notes-$VERSION.md --draft
-  rm /tmp/release-notes-$VERSION.md
-  ```
-- Step 9's publisher will re-apply notes from `CHANGELOG.md` when preparing the Draft; missing changelog entries fail the release.
-### Step 9: Run release script
-
-- Execute `scripts/release.sh $ARGUMENTS`
-- This handles: build → verify → upload assets to GitHub Release
-- Monitor the output and report progress to the user
+- Confirm the run succeeded, the latest release matches the requested tag, and all seven expected assets exist.
+- Ensure the workflow's remote download and signing verification and public update feed check succeeded.
+- Do not declare success from an asset list alone.
 
 ### Step 10: Report results
 

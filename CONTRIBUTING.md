@@ -28,7 +28,7 @@ pnpm dev              # 开发模式（HMR 热更新）
 | `pnpm test:e2e` | E2E 测试（Playwright） |
 | `pnpm typecheck` | TypeScript 类型检查 |
 | `pnpm dist` | 构建 + 无签名 DMG |
-| `pnpm release:signed` | 构建 + 签名 + 公证（需 CSC_NAME） |
+| `pnpm release:signed` | 本地构建 + 签名 + 校验（需 CSC_NAME，不公证，不发布） |
 
 运行单个测试文件：
 

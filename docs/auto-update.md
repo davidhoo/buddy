@@ -11,7 +11,7 @@
 ```
 开发者打 tag
     ↓
-本地执行 scripts/release.sh
+推送版本 Tag，GitHub Actions 执行 release.yml
     ↓
 pnpm build → pnpm dist（产出 DMG + ZIP）
     ↓
@@ -37,7 +37,7 @@ publish:
 
 ### 3.2 发布流程
 
-1. 执行 `scripts/release.sh v1.2.0`
+1. 在 main 上更新版本号和 CHANGELOG，推送对应版本 Tag，由 GitHub Actions 完成构建与发布。
 2. 脚本自动：构建 → 打包 → 上传 DMG/ZIP/latest-mac.yml 到 GitHub Release
 3. 客户端通过 electron-updater 自动检测更新
 
@@ -137,7 +137,7 @@ onUpdaterEvent: (callback): (() => void) => { /* 监听 updater:event */ }
 
 ## 五、CI/CD 配置（可选）
 
-如需自动化发布，可配置 GitHub Actions：
+当前正式发版已迁移至 [Release macOS workflow](../.github/workflows/release.yml)。以下是早期简化示例，仅供设计参考，请勿用作正式发布：
 
 ### 5.1 `.github/workflows/release.yml`
 
@@ -196,7 +196,7 @@ jobs:
 | 决策 | 选择 | 理由 |
 |------|------|------|
 | 传输协议 | HTTPS | GitHub Releases 默认 HTTPS，安全可靠 |
-| 签名公证 | 按 `release:signed` 脚本执行 | macOS 需签名和公证才能正常分发 |
+| 签名公证 | 按 `release:signed` 脚本执行 | 现有渠道使用 Apple Development 签名，不执行公证 |
 | 产物格式 | DMG + ZIP | DMG 用于首次安装，ZIP 用于自动更新 |
 | 发布触发 | GitHub tag | 语义化版本控制，防止误发布 |
 | Provider | github | electron-updater 原生支持，无需自建服务 |
@@ -252,4 +252,4 @@ jobs:
 | `src/renderer/App.tsx` | 挂载 UpdateNotification |
 | `src/renderer/lib/i18n.ts` | updater.* 翻译（中/繁/英） |
 | `package.json` | electron-updater 依赖 |
-| `scripts/release.sh` | 本地发布脚本（构建 + 上传 GitHub Release） |
+| `scripts/release.sh` | Actions 中的分阶段构建与发布脚本 |

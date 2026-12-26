@@ -1,0 +1,106 @@
+name: Release macOS
+run-name: "${{ github.ref_name }} · ${{ (github.event_name == 'push' || inputs.publish) && 'Publish' || 'Verify only' }}"
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the selected version tag after verification (off for a trial build)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# One shared latest-mac.yml for both architectures and all versions.
+concurrency:
+  group: buddy-macos-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: >-
+      github.repository == 'davidhoo/buddy' &&
+      !github.event.deleted &&
+      (github.ref_type == 'tag' ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.publish))
+    runs-on: macos-15
+    environment: release
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      ELECTRON_BUILDER_BINARIES_MIRROR: https://github.com/electron-userland/electron-builder-binaries/releases/download/
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6, version from package.json
+
+      - name: Check release ref, version and changelog
+        shell: bash
+        run: |
+          version="v$(node -p "require('./package.json').version")"
+          scripts/release.sh "$version" --check
+          echo "BUDDY_VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Check Intel support and install dependencies
+        shell: bash
+        run: |
+          if ! arch -x86_64 /usr/bin/true; then
+            sudo softwareupdate --install-rosetta --agree-to-license
+            arch -x86_64 /usr/bin/true
+          fi
+          pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+
+      - name: Import Apple Development identity into temporary keychain
+        shell: bash
+        env:
+          P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          CSC_NAME: ${{ secrets.MACOS_SIGN_IDENTITY }}
+        run: |
+          set -euo pipefail
+          : "${P12_BASE64:?Missing certificate}" "${P12_PASSWORD:?Missing password}" "${CSC_NAME:?Missing identity}"
+          umask 077
+          keychain="$RUNNER_TEMP/buddy.keychain-db"
+          password="$(openssl rand -hex 32)"
+          echo "::add-mask::$password"
+          trap 'rm -f "$RUNNER_TEMP/buddy.p12"' EXIT
+          printf '%s' "$P12_BASE64" | base64 -D > "$RUNNER_TEMP/buddy.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 5400 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/buddy.p12" -P "$P12_PASSWORD" -k "$keychain" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          security find-identity -v -p codesigning "$keychain" | grep -F -- "\"$CSC_NAME\"" >/dev/null
+
+      - name: Sign and verify arm64 and x64 packages
+        env:
+          CSC_NAME: ${{ secrets.MACOS_SIGN_IDENTITY }}
+        run: scripts/release.sh "$BUDDY_VERSION" --build
+
+      - name: Remove signing material
+        if: always()
+        shell: bash
+        run: |
+          rm -f "$RUNNER_TEMP/buddy.p12"
+          keychain="$RUNNER_TEMP/buddy.keychain-db"
+          if [[ -f "$keychain" ]]; then security delete-keychain "$keychain"; fi
+
+      - name: Upload draft, download and verify packages, publish and check latest feed
+        if: github.ref_type == 'tag' && (github.event_name == 'push' || inputs.publish)
+        env:
+          CSC_NAME: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release.sh "$BUDDY_VERSION" --publish

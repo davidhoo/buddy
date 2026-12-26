@@ -4,14 +4,19 @@
 
 双 AI Agent 协作编码的 macOS 桌面应用。两个 AI Actor（执行方 + 审查方）轮流工作，实现、审查并修正代码。你可以随时追加指令，任务在双方确认完成后结束。
 
-官网：[https://davidhoo.github.io/buddy/](https://davidhoo.github.io/buddy/) · [下载](../../releases)
+官网：[https://davidhoo.github.io/buddy/](https://davidhoo.github.io/buddy/) · [下载最新版](https://github.com/davidhoo/buddy/releases/latest) · [更新日志](CHANGELOG.md)
 
 ## 特性
 
 - **双 Actor 协作**：执行方实现代码，审查方检查修正，循环推进直到双方确认完成
-- **本机 Agent 管理**：发现 Claude Code、Codex、Cursor CLI、Antigravity CLI、OpenCode、Kimi Code、DeepSeek Harness（dsh）、WeCode 等本机工具。按 Agent 选择可用的 CLI 或 ACP 入口，查询模型，并为支持的安装方式执行后台更新
+- **本机 Agent 管理**：发现 Claude Code、Codex、Cursor CLI、Antigravity CLI、OpenCode、Kimi Code、DeepSeek Harness（dsh）、CodeBuddy、WeCode 等本机工具。按 Agent 选择可用的 CLI 或 ACP 入口，查询模型，并为支持的安装方式执行后台更新
 - **Skills 与 MCP**：发现并导入本机 Agent 的技能和 MCP 配置，按 Agent 分配。支持手动添加 MCP 和检测同名配置冲突
-- **双确认结束**：双方均发出 `type=break` 才结束任务，单方 break 不终止
+- **实时会话与工具时间线**：支持流式入口的 Agent 边输出边显示正文、命令、文件、耗时、状态和可展开结果；仅整段返回的入口明确标注，切换任务不中断阅读
+- **双确认结束**：双方均发出 `type=break` 才结束任务，单方 break 或 Agent 失败不视为完成
+- **任务预算与安全恢复**：可按轮次、执行时长与 Token 设置自动推进窗口；重复对话、额度和网络异常等按实际情况暂停或重试，有明确额度恢复时刻时可选择一次性自动重试
+- **用量统计**：按回合、阶段和累计展示已报告 Token、耗时、USD 和 CodeBuddy Credit；区分未知与已报告，历史数据不会被后续轮次覆盖
+- **全局搜索与归档**：跨工作区搜索任务名和历史正文、定位匹配回合；归档已结束任务并保留可恢复历史
+- **证据化进度与长历史**：查看计划清单、审查摘录和 Git 工作区快照；增量加载与分页保留阅读位置
 - **指令队列**：在 Actor 运行期间排队发送指令，轮次结束后自动执行
 - **Git 集成**：本地化 conventional commit 消息生成、变更查看、提交与推送
 - **23 套预设主题**：CSS 自定义属性驱动的主题引擎，支持自定义颜色
@@ -29,7 +34,7 @@ Buddy 官网使用 GitHub Pages 部署，源码在 [`docs/`](docs/) 目录，包
 
 ## 系统要求
 
-- **GitHub 最新发行版 v2.0.14**：macOS 13（Ventura）或更高版本，提供 Apple Silicon 和 Intel 安装包（Electron 45.2.2）。
+- **[GitHub 最新发行版](https://github.com/davidhoo/buddy/releases/latest)**：macOS 13（Ventura）或更高版本，提供 Apple Silicon 和 Intel 安装包（Electron 45.2.2）。
 - 安装并登录所需的本机 Agent，例如 [Claude Code](https://docs.anthropic.com/en/docs/claude-code)、[Codex CLI](https://github.com/openai/codex)、[Cursor CLI](https://docs.cursor.com/en/cli/overview)、[OpenCode](https://github.com/opencode-ai/opencode)、[Kimi Code](https://github.com/MoonshotAI/kimi-cli)、DeepSeek Harness（`dsh`）
 
 ## 安装
@@ -62,7 +67,7 @@ pnpm dist             # 构建本地 ad hoc DMG / ZIP
 pnpm release:signed   # 构建并验证 Apple Development 签名（需 CSC_NAME）
 ```
 
-官方发行包使用 Apple Development 签名，发布流程见 [发布指南](docs/RELEASE.md)。
+官方发行包使用 Apple Development 签名，由 GitHub Actions 自动构建 Apple Silicon / Intel、验签、回下载校验并发布；本地 ad hoc 包仅用于测试。自动更新从 GitHub Releases 获取已验证的版本。维护者发版流程见 [发布指南](docs/RELEASE.md)。
 
 ## 架构
 
