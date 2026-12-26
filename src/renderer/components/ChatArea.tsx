@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ListOrdered, CornerDownRight, Trash2, Sparkles, Plus, FileCode2, FileText, File, FileJson, FileArchive, FileSpreadsheet, Image as ImageIcon } from 'lucide-react'
 import { TaskDetail, InstructionQueueItem, Attachment, AttachmentMeta, TranscriptEntry } from '../../shared/types'
 import { MessageBubble } from './MessageBubble'
@@ -111,6 +111,13 @@ export function ChatArea({ task, hasAnyTasks, onSendMessage, onStartTask, onInte
   const [queueExpanded, setQueueExpanded] = useState(true)
   const [briefExpanded, setBriefExpanded] = useState(false)
   const [navPreview, setNavPreview] = useState('')
+  // Keep the expensive Markdown/tool DOM bounded for long conversations.
+  // Older pages remain navigable via the current turn markers.
+  const HISTORY_WINDOW=80
+  const [historyWindows,setHistoryWindows]=useState<Record<string,number>>({})
+  const latestEntries=useRef(0)
+  const visibleEndRef=useRef(0)
+  const pendingJump=useRef<{taskKey:string;index:number}|null>(null)
   const followBottom = useRef(true)
   const readingPositions = useRef(new Map<string, { top: number; follow: boolean }>())
   const taskKey = task ? JSON.stringify([task.workspace_key, task.task_id]) : ''
@@ -138,10 +145,11 @@ export function ChatArea({ task, hasAnyTasks, onSendMessage, onStartTask, onInte
     const el = transcriptRef.current
     if (el) {
       followBottom.current = true
+      setHistoryWindows(prev=>{if(!(taskKey in prev))return prev;const {[taskKey]:_,...rest}=prev;return rest})
       el.scrollTop = el.scrollHeight
       setShowScrollBtn(false)
     }
-  }, [])
+  }, [taskKey])
 
   useEffect(() => {
     const el = transcriptRef.current
@@ -153,8 +161,11 @@ export function ChatArea({ task, hasAnyTasks, onSendMessage, onStartTask, onInte
     if (followBottom.current) scrollToBottom()
     else { el.scrollTop = saved?.top ?? 0; setShowScrollBtn(true) }
     const handleScroll = () => {
-      const near = el.scrollHeight - el.scrollTop - el.clientHeight < 60
+      const near = el.scrollHeight - el.scrollTop - el.clientHeight < 60 && visibleEndRef.current>=latestEntries.current
       followBottom.current = near
+      if(!near&&latestEntries.current>HISTORY_WINDOW){
+        setHistoryWindows(prev=>taskKey in prev?prev:{...prev,[taskKey]:latestEntries.current})
+      }
       setShowScrollBtn(!near)
       readingPositions.current.set(taskKey, { top: el.scrollTop, follow: near })
       if (readingPositions.current.size > 64) readingPositions.current.delete(readingPositions.current.keys().next().value!)
@@ -164,6 +175,7 @@ export function ChatArea({ task, hasAnyTasks, onSendMessage, onStartTask, onInte
       const selection = window.getSelection()
       if (selection && !selection.isCollapsed && selection.anchorNode && el.contains(selection.anchorNode)) {
         followBottom.current = false
+        if(latestEntries.current>HISTORY_WINDOW)setHistoryWindows(prev=>taskKey in prev?prev:{...prev,[taskKey]:latestEntries.current})
         setShowScrollBtn(true)
       }
     }
@@ -199,17 +211,38 @@ export function ChatArea({ task, hasAnyTasks, onSendMessage, onStartTask, onInte
     }
     return rows
   }, [task?.transcript])
+  const historyEnd=Math.min(entries.length,historyWindows[taskKey]??entries.length)
+  const historyStart=Math.max(0,historyEnd-HISTORY_WINDOW)
+  latestEntries.current=entries.length
+  visibleEndRef.current=historyEnd
+  const visibleEntries=entries.slice(historyStart,historyEnd)
+  const isLatestPage=historyEnd===entries.length
   const navRows = useMemo(() => entries.filter(row => row.entry.role !== 'system'), [entries])
-  const jumpTo = (index: number) => {
+  const focusTurn = (index:number) => {
     const target = contentRef.current?.querySelector<HTMLElement>(`[data-turn-index="${index}"]`)
     if (!target || !transcriptRef.current) return
-    followBottom.current = false
-    setShowScrollBtn(true)
-    // Only move the transcript viewport, never the containing app.
+    followBottom.current = false;setShowScrollBtn(true)
     const el = transcriptRef.current
     el.scrollTop += target.getBoundingClientRect().top - el.getBoundingClientRect().top - 12
     target.focus({ preventScroll: true })
   }
+  const jumpTo = (index: number) => {
+    followBottom.current=false;setShowScrollBtn(true)
+    const ordinal=entries.findIndex(row=>row.index===index)
+    if(ordinal<0)return
+    if(ordinal>=historyStart&&ordinal<historyEnd){
+      if(entries.length>HISTORY_WINDOW)setHistoryWindows(prev=>taskKey in prev?prev:{...prev,[taskKey]:historyEnd})
+      focusTurn(index)
+    }else{
+      pendingJump.current={taskKey,index}
+      const end=Math.min(entries.length,Math.max(HISTORY_WINDOW,ordinal+Math.floor(HISTORY_WINDOW/2)+1))
+      setHistoryWindows(prev=>({...prev,[taskKey]:end}))
+    }
+  }
+  useLayoutEffect(()=>{
+    if(pendingJump.current){const target=pendingJump.current;pendingJump.current=null;if(target.taskKey===taskKey)focusTurn(target.index)}
+  },[historyStart,historyEnd,taskKey])
+
 
   const isReady = isTaskReadyToStart(task?.state)
   const hasTranscript = (task?.transcript?.length ?? 0) > 0
@@ -250,7 +283,7 @@ export function ChatArea({ task, hasAnyTasks, onSendMessage, onStartTask, onInte
           )
         ) : (
           <>
-            {showTaskBrief && (
+            {showTaskBrief && historyStart===0 && (
               <div className="flex mb-5 justify-end">
                 <div className="message msg-human task-brief-card">
                   <div className="message-head">
@@ -279,7 +312,8 @@ export function ChatArea({ task, hasAnyTasks, onSendMessage, onStartTask, onInte
                 </div>
               </div>
             )}
-            {entries.map(({ entry, index, readyWith }) => (
+            {historyStart>0&&<button type="button" className="turn-summary mx-auto mb-4 block" onClick={()=>jumpTo(entries[historyStart-1].index)}>{t('turn.historyEarlier',{n:historyStart})}</button>}
+            {visibleEntries.map(({ entry, index, readyWith }) => (
               <div className="conversation-turn" key={index} data-turn-index={index} tabIndex={-1}>
                 {readyWith ? <details className="health-ready">
                   <summary><CheckCircle2 size={14} /><span>{t('turn.ready')}</span><ChevronRight size={12} className="health-chevron"/></summary>
@@ -296,7 +330,8 @@ export function ChatArea({ task, hasAnyTasks, onSendMessage, onStartTask, onInte
                 />}
               </div>
             ))}
-            {shownRun?.actor && (
+            {!isLatestPage&&<button type="button" className="turn-summary mx-auto mt-4 block" onClick={()=>jumpTo(entries[historyEnd].index)}>{t('turn.historyLater',{n:entries.length-historyEnd})}</button>}
+            {isLatestPage && shownRun?.actor && (
               <RunningStatusMessage
                 key={shownRun.run_id ?? shownRun.started_at}
                 actor={shownRun.actor}
@@ -309,7 +344,7 @@ export function ChatArea({ task, hasAnyTasks, onSendMessage, onStartTask, onInte
                 incomplete={!isRunning}
               />
             )}
-            {!isRunning && task.latest_failure && !task.state.health_check?.failed_actor && ['FAILED','PAUSED'].includes(task.state.status) && (
+            {isLatestPage && !isRunning && task.latest_failure && !task.state.health_check?.failed_actor && ['FAILED','PAUSED'].includes(task.state.status) && (
               <div className="conversation-error" role="alert">
                 <CircleAlert size={15} /><div className="min-w-0 flex-1">{decodeErrorText(task.latest_failure.message)}</div>
                 <button type="button" className="turn-summary" onClick={() => onStartTask(task.latest_failure?.actor)}><RotateCw size={13}/>{t('health_check.retry')}</button>
@@ -333,7 +368,7 @@ export function ChatArea({ task, hasAnyTasks, onSendMessage, onStartTask, onInte
       </>}
       </div>
 
-      {showScrollBtn && (
+      {(showScrollBtn||!isLatestPage) && (
         <div className="flex justify-center -mt-2 mb-1 relative z-10">
           <button
             type="button"

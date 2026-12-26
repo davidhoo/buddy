@@ -5,6 +5,7 @@ import {
   readdir,
   rename,
   rm,
+  stat,
   writeFile
 } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
@@ -22,6 +23,8 @@ import type {
   Task,
   TaskActorStats,
   TaskDetail,
+  TaskUpdateCursor,
+  TaskUpdate,
   TaskSettings,
   TaskState,
   TaskStats,
@@ -38,6 +41,8 @@ import { readKimiSessionInsight, readOpencodeSessionModel } from './session-insi
 import { parseJsonlBuffer } from './parsers'
 import { LiveRun } from './live-reply'
 import { BuddyEventBus } from './events'
+import { JsonlCache } from './jsonl-cache'
+import {makeTaskUpdate} from '../../shared/task-update'
 import type { LiveReply } from '../../shared/live-reply'
 import { commandKindFor, parserActorForKind } from './launchers'
 import { parseEventLine, parseGlobalSettings, parseTaskSettings, parseTaskState } from './schemas'
@@ -55,7 +60,10 @@ const ACTORS = [
 
 export class BuddyStore {
   private readonly writeTails = new Map<string, Promise<unknown>>()
-  constructor(public readonly dataRoot: string) {}
+  private readonly eventCache=new JsonlCache<Event>(line=>[parseEventLine(line) as Event])
+  private readonly transcriptCache=new JsonlCache<TranscriptEntry>(line=>transcriptEntryFromJson(JSON.parse(line)))
+  private readonly summaryCache=new Map<string,{signature:string;task:Task}>()
+  constructor(public readonly dataRoot: string,private readonly eventBus?:BuddyEventBus) {}
 
   private async serializeTaskWrite<T>(taskId:string,workspaceKey:string,operation:()=>Promise<T>):Promise<T> {
     const key=JSON.stringify([workspaceKey,taskId])
@@ -65,9 +73,9 @@ export class BuddyStore {
     try { return await next } finally { if(this.writeTails.get(key)===next)this.writeTails.delete(key) }
   }
 
-  async getTasks(): Promise<Task[]> {
+  async getTasks(onlyWorkspace?:string): Promise<Task[]> {
     const paths = createBuddyPaths(this.dataRoot)
-    const workspaceKeys = await listDirectoryNames(paths.workspacesDir)
+    const workspaceKeys = onlyWorkspace?[onlyWorkspace]:await listDirectoryNames(paths.workspacesDir)
     const tasks: Task[] = []
 
     for (const workspaceKey of workspaceKeys) {
@@ -75,8 +83,13 @@ export class BuddyStore {
       const taskIds = await listDirectoryNames(tasksDir)
       for (const taskId of taskIds) {
         try {
+          const path=this.statePath(taskId,workspaceKey)
+          const st=await stat(path)
+          const signature=JSON.stringify([st.ino,st.mtimeMs,st.size])
+          const cached=this.summaryCache.get(path)
+          if(cached?.signature===signature){tasks.push(cached.task);continue}
           const state = await this.readTaskState(taskId, workspaceKey)
-          tasks.push({
+          const summary:Task={
             task_id: taskId,
             workspace_key: workspaceKey,
             task_dir: this.taskDirectory(taskId, workspaceKey),
@@ -88,7 +101,10 @@ export class BuddyStore {
             execution_mode: state.execution_mode ?? 'immediate',
             queue: state.queue,
             created_at: state.created_at
-          })
+          }
+          tasks.push(summary)
+          this.summaryCache.delete(path);this.summaryCache.set(path,{signature,task:summary})
+          if(this.summaryCache.size>2000)this.summaryCache.delete(this.summaryCache.keys().next().value!)
         } catch {
           // Ignore unreadable task directories; schema errors surface on detail load.
         }
@@ -103,6 +119,10 @@ export class BuddyStore {
     const settings = await this.readTaskSettings(taskId, workspaceKey)
     const meta = await this.readTaskMeta(taskId, workspaceKey)
     const events = await this.readEvents(taskId, workspaceKey)
+    const transcript=await this.readTranscript(taskId,workspaceKey)
+    const eventRev=this.eventCache.revision(this.eventsPath(taskId,workspaceKey))
+    const transcriptRev=this.transcriptCache.revision(this.transcriptJsonlPath(taskId,workspaceKey))
+    const log_revision=JSON.stringify([eventRev??null,transcriptRev??null])
 
     return {
       task_id: taskId,
@@ -111,10 +131,15 @@ export class BuddyStore {
       settings,
       task_text: meta.task_text ?? '',
       context_text: meta.context_text ?? '',
-      transcript: await this.readTranscript(taskId, workspaceKey),
+      transcript,
       events,
+      log_revision,
       latest_failure: state.latest_failure ?? state.last_error ?? null
     }
+  }
+
+  async getTaskUpdate(taskId:string,workspaceKey:string,cursor?:TaskUpdateCursor):Promise<TaskUpdate>{
+    return makeTaskUpdate(await this.getTaskDetail(taskId,workspaceKey),cursor)
   }
 
   async getEvents(taskId: string, since: number, workspaceKey: string): Promise<{ events: Event[] }> {
@@ -271,6 +296,7 @@ export class BuddyStore {
         ...state,
         event_seq: next.seq
       })
+      this.eventBus?.publish({workspace_key:workspaceKey,task_id:taskId,event:redacted})
       return redacted
     })
   }
@@ -929,17 +955,8 @@ export class BuddyStore {
     }
   }
 
-  private async readEvents(taskId: string, workspaceKey: string): Promise<Event[]> {
-    const path = this.eventsPath(taskId, workspaceKey)
-    try {
-      const text = await readFile(path, 'utf8')
-      return text
-        .split(/\r?\n/)
-        .filter(Boolean)
-        .map(parseEventLine) as Event[]
-    } catch {
-      return []
-    }
+  private async readEvents(taskId:string,workspaceKey:string):Promise<Event[]>{
+    return this.eventCache.read(this.eventsPath(taskId,workspaceKey))
   }
 
   private async readTranscript(
@@ -949,18 +966,8 @@ export class BuddyStore {
     return this.readTranscriptJsonl(taskId, workspaceKey)
   }
 
-  async readTranscriptJsonl(taskId: string, workspaceKey: string): Promise<TranscriptEntry[]> {
-    const text = await readOptionalText(this.transcriptJsonlPath(taskId, workspaceKey))
-    if (!text.trim()) return []
-
-    return text.split(/\r?\n/).flatMap((line) => {
-      if (!line.trim()) return []
-      try {
-        return transcriptEntryFromJson(JSON.parse(line))
-      } catch {
-        return []
-      }
-    })
+  async readTranscriptJsonl(taskId:string,workspaceKey:string):Promise<TranscriptEntry[]>{
+    return this.transcriptCache.read(this.transcriptJsonlPath(taskId,workspaceKey))
   }
 
   private async writeTaskState(taskId: string, workspaceKey: string, state: TaskState): Promise<TaskState> {

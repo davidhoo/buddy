@@ -33,6 +33,7 @@ export interface BuddyHandlerService {
   bootstrap(): Promise<unknown>
   getTasks(): Promise<unknown>
   getTaskDetail(taskId: string, workspaceKey?: string): Promise<unknown>
+  getTaskUpdate(taskId:string,workspaceKey:string,cursor?:import('../../shared/types').TaskUpdateCursor):Promise<unknown>
   createTask(input: CreateTaskInput): Promise<unknown>
   deleteTask(taskId: string, workspaceKey?: string): Promise<void>
   setScheduledRetry(taskId:string,workspaceKey:string,enabled:boolean):Promise<void>
@@ -110,6 +111,7 @@ export function registerBuddyHandlers(ipcMain: IpcHandle, service: BuddyHandlerS
   ipcMain.handle('buddy:checkHealth', () => service.checkHealth())
   ipcMain.handle('buddy:bootstrap', () => service.bootstrap())
   ipcMain.handle('buddy:getTasks', () => service.getTasks())
+  ipcMain.handle('buddy:getTaskUpdate',(_event,taskId:string,workspaceKey:string,cursor?:import('../../shared/types').TaskUpdateCursor)=>service.getTaskUpdate(taskId,workspaceKey,cursor))
   ipcMain.handle('buddy:getTaskDetail', (_event, taskId: string, workspaceKey?: string) =>
     service.getTaskDetail(taskId, workspaceKey)
   )

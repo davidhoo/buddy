@@ -19,6 +19,7 @@ describe('registerBuddyHandlers', () => {
       bootstrap: vi.fn(),
       getTasks: vi.fn(),
       getTaskDetail: vi.fn(),
+      getTaskUpdate: vi.fn(),
       createTask: vi.fn(),
       deleteTask: vi.fn(),
       startTask: vi.fn(),
@@ -133,6 +134,10 @@ describe('registerBuddyHandlers', () => {
     const retry=handle.mock.calls.find(([channel])=>channel==='buddy:setScheduledRetry')![1]
     retry({},'task','workspace',true)
     expect(service.setScheduledRetry).toHaveBeenCalledWith('task','workspace',true)
-    expect(handle).toHaveBeenCalledTimes(66)
+    const delta=handle.mock.calls.find(([channel])=>channel==='buddy:getTaskUpdate')![1]
+    const cursor={createdAt:'a',eventCount:1,transcriptCount:1,eventSignature:'e',transcriptSignature:'t'}
+    delta({},'task','workspace',cursor)
+    expect(service.getTaskUpdate).toHaveBeenCalledWith('task','workspace',cursor)
+    expect(handle).toHaveBeenCalledTimes(67)
   })
 })

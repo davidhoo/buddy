@@ -20,6 +20,8 @@ import type {
   StartTaskInput,
   Task,
   TaskDetail,
+  TaskUpdateCursor,
+  TaskUpdate,
   TaskStats
 } from '../../shared/types'
 import { BuddyEventBus } from './events'
@@ -90,7 +92,7 @@ export class BuddyCoreService {
   constructor(options: BuddyCoreServiceOptions | string = {}) {
     const normalized = typeof options === 'string' ? { dataRoot: options } : options
     this.events = normalized.events
-    this.store = new BuddyStore(normalized.dataRoot ?? defaultDataRoot())
+    this.store = new BuddyStore(normalized.dataRoot ?? defaultDataRoot(),normalized.events)
     this.agents = new AgentManagementService(this.store)
     this.library = new LibraryService(this.store.dataRoot, this.agents)
     this.modelDiskCache = new ModelCatalogDiskCache(this.store.dataRoot)
@@ -359,6 +361,11 @@ export class BuddyCoreService {
   getTaskDetail(taskId: string, workspaceKey?: string): Promise<TaskDetail> {
     if (!workspaceKey) throw new Error('workspaceKey is required')
     return this.store.getTaskDetail(taskId, workspaceKey)
+  }
+
+  getTaskUpdate(taskId:string,workspaceKey:string,cursor?:TaskUpdateCursor):Promise<TaskUpdate>{
+    if(!workspaceKey)throw new Error('workspaceKey is required')
+    return this.store.getTaskUpdate(taskId,workspaceKey,cursor)
   }
 
   async createTask(input: CreateTaskInput): Promise<CreateTaskResult> {

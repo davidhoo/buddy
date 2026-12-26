@@ -117,7 +117,7 @@ export class QueueCoordinator {
   }
 
   private async reconcileInner(workspaceKey: string): Promise<void> {
-    const tasks = await this.store.getTasks()
+    const tasks = await this.store.getTasks(workspaceKey)
     const workspaceTasks = tasks.filter((t) => t.workspace_key === workspaceKey)
     if (workspaceTasks.length === 0) {
       this.lastSignature.delete(workspaceKey)
@@ -265,7 +265,7 @@ export class QueueCoordinator {
     }
     const targetOrderRef = { task_id: taskId } as Task
     // Supersede every earlier non-DONE queued task (waiting OR active-but-blocked).
-    const tasks = await this.store.getTasks()
+    const tasks = await this.store.getTasks(workspaceKey)
     const queued = tasks.filter((t) => t.workspace_key === workspaceKey)
     for (const t of queued) {
       if (t.task_id === taskId) continue

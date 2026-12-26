@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '../lib/api'
+import {taskUpdateCursor,mergeTaskUpdate} from '../../shared/task-update'
+import type {TaskDetail} from '../../shared/types'
 import type { GlobalSettings, GitCommitPushResult, GitDiffStats, GitRemote, GitStatusResult, RoundEventSummary, TaskEventEnvelope, TaskStats, GlobalAcpAdaptersStatus } from '../../shared/types'
 import type { TestLauncherResult } from '../../shared/types'
 import type { GitPushAvailability, GitPushResult } from '../../shared/types'
@@ -39,19 +41,29 @@ export function useTasks() {
   return useQuery({
     queryKey: ['tasks'],
     queryFn: api.getTasks,
-    refetchInterval: 5000,
+    refetchInterval: 15000,
     retry: 2
   })
 }
 
 export function useTaskDetail(taskId: string | null, workspaceKey?: string) {
+  const client=useQueryClient()
+  const key=['task',taskId,workspaceKey] as const
   return useQuery({
-    queryKey: ['task', taskId, workspaceKey],
-    queryFn: () => api.getTaskDetail(taskId!, workspaceKey),
-    enabled: !!taskId,
-    refetchInterval: query => {
-      const status = query.state.data?.state.status
-      return !status || status.startsWith('RUNNING_') || status === 'PINGING' || status === 'COUNTDOWN' ? 1500 : 5000
+    queryKey:key,
+    queryFn:async()=>{
+      const previous=client.getQueryData<TaskDetail>(key)
+      const cursor=previous&&taskUpdateCursor(previous)
+      if(previous&&workspaceKey&&cursor&&typeof window.buddy?.getTaskUpdate==='function'){
+        try{return mergeTaskUpdate(previous,await api.getTaskUpdate(taskId!,workspaceKey,cursor))}
+        catch { /* old app/preload or changed log: fetch one authoritative snapshot */ }
+      }
+      return api.getTaskDetail(taskId!,workspaceKey)
+    },
+    enabled:!!taskId&&!!workspaceKey,
+    refetchInterval:query=>{
+      const status=query.state.data?.state.status
+      return !status||status.startsWith('RUNNING_')||status==='PINGING'||status==='COUNTDOWN'?5000:30000
     }
   })
 }
@@ -82,7 +94,8 @@ export function useDeleteTask() {
   return useMutation({
     mutationFn: ({ taskId, workspaceKey }: { taskId: string; workspaceKey?: string }) =>
       api.deleteTask(taskId, workspaceKey),
-    onSuccess: () => {
+    onSuccess: (_data,vars) => {
+      queryClient.removeQueries({queryKey:['task',vars.taskId,vars.workspaceKey]})
       queryClient.invalidateQueries({ queryKey: ['tasks'] })
     }
   })

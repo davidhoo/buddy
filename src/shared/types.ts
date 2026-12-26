@@ -53,7 +53,18 @@ export interface TaskDetail {
   transcript: TranscriptEntry[]
   events: Event[]
   latest_failure: Failure | null
+  log_revision?:string
 }
+
+export interface TaskUpdateCursor {
+  createdAt:string
+  logRevision?:string
+  eventCount:number
+  transcriptCount:number
+  eventSignature:string
+  transcriptSignature:string
+}
+export type TaskUpdate=TaskDetail&{reset:boolean}
 
 export interface InstructionQueueItem {
   id: string
@@ -205,6 +216,7 @@ export interface AcpPreset {
 }
 
 export interface TranscriptEntry {
+  seq?:number
   role: (string & {}) | 'human' | 'claude' | 'codex' | 'cursor' | 'agy' | 'opencode' | 'kimi' | 'dsh' | 'wecode_claude' | 'wecode_codex' | 'wecode_opencode' | 'system'
   content: string
   ts: string
