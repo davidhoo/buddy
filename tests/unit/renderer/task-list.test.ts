@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { visibleTasksForShortcuts } from '../../../src/renderer/lib/taskList'
+import { visibleTasksForShortcuts, taskKey, groupTasks, projectKey, scopeTaskPreferenceMap, scopeTaskPreferences, scopeProjectPreferences, displayNameForTask } from '../../../src/renderer/lib/taskList'
 import type { Task } from '../../../src/shared/types'
 
 function task(taskId: string, repoRoot: string, updatedAt: string): Task {
@@ -39,4 +39,24 @@ describe('visibleTasksForShortcuts', () => {
 
     expect(visible.map(t => t.task_id)).toEqual(['pinned', 'shown'])
   })
+})
+
+describe('workspace-scoped preferences',()=>{
+ it('never applies a name-based pin or label to ambiguous same-name tasks',()=>{
+   const a=task('same','/one/repo','2026-05-26T09:00:00.000Z')
+   const b={...task('same','/two/repo','2026-05-26T09:00:00.000Z'),workspace_key:'other-workspace'}
+   const unique=task('unique','/one/repo','2026-05-26T09:00:00.000Z')
+   const tasks=[a,b,unique]
+   const names=scopeTaskPreferenceMap({'same':'legacy name','unique':'safe name',[taskKey(a)]:'A only'},tasks)
+   expect(displayNameForTask(a,names)).toBe('A only')
+   expect(displayNameForTask(b,names)).toBe('same')
+   expect(displayNameForTask(unique,names)).toBe('safe name')
+   const pins=scopeTaskPreferences(['same','unique',taskKey(a)],tasks)
+   expect(groupTasks(tasks,pins).pinnedTasks.map(taskKey)).toEqual([taskKey(unique),taskKey(a)])
+   expect(groupTasks([b,unique],pins).pinnedTasks.map(taskKey)).toEqual([taskKey(unique)])
+   expect(Object.keys(groupTasks(tasks,[]).groupedTasks)).toHaveLength(2)
+   expect(scopeProjectPreferences(['repo'],tasks,{})).not.toContain(projectKey(a))
+   expect(scopeProjectPreferences(['repo'],tasks,{})).not.toContain(projectKey(b))
+   expect(visibleTasksForShortcuts(tasks,{},[],[projectKey(a)]).map(taskKey)).toEqual([taskKey(b)])
+ })
 })

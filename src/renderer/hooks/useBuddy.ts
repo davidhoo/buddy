@@ -58,7 +58,7 @@ export function useTaskDetail(taskId: string | null, workspaceKey?: string) {
 
 export function useEvents(taskId: string | null, since: number, workspaceKey?: string) {
   return useQuery({
-    queryKey: ['events', taskId, since],
+    queryKey: ['events', taskId, workspaceKey, since],
     queryFn: () => api.getEvents(taskId!, since, workspaceKey),
     enabled: !!taskId,
     refetchInterval: 1500

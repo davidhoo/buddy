@@ -72,7 +72,7 @@ describe('task-owned service lifecycle', () => {
     expect(await f.manager.cleanupTask('demo', f.workspace)).toEqual([])
     expect(alive(worker.pid)).toBe(true)
   }, 15000)
-  it.each(['confirmed', 'reviewer-failed'])('cleans services when a task finishes: %s', async mode => {
+  it.each(['confirmed', 'reviewer-failed'])('keeps services until actual dual confirmation or explicit cancellation: %s', async mode => {
     const f = await fixture()
     const actor = join(f.root, 'actor.cjs')
     await writeFile(actor, `const {execFileSync}=require('child_process');const fs=require('fs');
@@ -89,10 +89,19 @@ console.log(JSON.stringify({type:'break',content:'done'}));`)
     const pids = (await readFile(join(f.root, 'pids'), 'utf8')).trim().split('\n').map(Number)
     expect(pids).toHaveLength(2)
     expect(new Set(pids).size).toBe(1)
-    expect(alive(pids[0])).toBe(false)
     const detail = await f.store.getTaskDetail('demo', f.workspace)
-    expect(detail.state.status).toBe('DONE')
-    expect(detail.events.some(e => e.type === 'service.cleanup_completed')).toBe(true)
+    if (mode === 'reviewer-failed') {
+      expect(alive(pids[0])).toBe(true)
+      expect(detail.state.status).toBe('FAILED')
+      expect(detail.state.pending_break?.actor).toBe('claude')
+      expect(detail.events.some(e => e.type === 'service.cleanup_completed')).toBe(false)
+      await runner.cancelTask('demo',f.workspace)
+      expect(alive(pids[0])).toBe(false)
+    } else {
+      expect(alive(pids[0])).toBe(false)
+      expect(detail.state.status).toBe('DONE')
+      expect(detail.events.some(e => e.type === 'service.cleanup_completed')).toBe(true)
+    }
   }, 15000)
 
   it('cancels a live actor that ignores SIGTERM before deleting task files', async () => {

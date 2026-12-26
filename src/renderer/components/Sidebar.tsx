@@ -29,7 +29,7 @@ import { useT } from '../hooks/useI18n'
 import type { TFunction } from '../hooks/useI18n'
 import type { TranslationKey } from '../lib/i18n'
 import type { UpdateStatus, UpdaterErrorPhase } from '../hooks/useUpdater'
-import { projectNameForTask, readStringArraySetting, writeStringArraySetting, isTaskUnread, readTaskNames, writeTaskNames, displayNameForTask } from '../lib/taskList'
+import { projectNameForTask, readStringArraySetting, writeStringArraySetting, isTaskUnread, displayNameForTask, taskIdentity, taskKey, groupTasks, scopeTaskPreferences, scopeProjectPreferences, scopeTaskPreferenceMap } from '../lib/taskList'
 import logo from '../assets/logo.png'
 
 import type { SettingsTab } from './SettingsContent'
@@ -40,6 +40,7 @@ interface SidebarProps {
   width: number
   tasks: Task[]
   selectedTaskId: string | null
+  selectedWorkspaceKey?: string | null
   isLoading: boolean
   error: Error | null
   isHealthy: boolean
@@ -59,7 +60,7 @@ interface SidebarProps {
   onToggleSidebar: () => void
   isFullScreen: boolean
   onRenameProject: (repoRoot: string, newName: string) => void
-  onRenameTask: (taskId: string, newName: string) => void
+  onRenameTask: (taskId: string, workspaceKey: string, newName: string) => void
   onOpenInFinder: (path: string) => void
   onCopyText: (text: string) => void
   onRemoveProject: (repoRoot: string) => void
@@ -72,6 +73,7 @@ export function Sidebar({
   width,
   tasks,
   selectedTaskId,
+  selectedWorkspaceKey,
   isLoading,
   error,
   isHealthy,
@@ -130,6 +132,7 @@ export function Sidebar({
         <ChatSidebar
           tasks={tasks}
           selectedTaskId={selectedTaskId}
+          selectedWorkspaceKey={selectedWorkspaceKey}
           isLoading={isLoading}
           error={error}
           isHealthy={isHealthy}
@@ -241,6 +244,7 @@ function SettingsMenuItem({ label, icon, active, onClick }: {
 function ChatSidebar({
   tasks,
   selectedTaskId,
+  selectedWorkspaceKey,
   isLoading,
   error,
   isHealthy,
@@ -263,6 +267,7 @@ function ChatSidebar({
 }: {
   tasks: Task[]
   selectedTaskId: string | null
+  selectedWorkspaceKey?: string | null
   isLoading: boolean
   error: Error | null
   isHealthy: boolean
@@ -275,7 +280,7 @@ function ChatSidebar({
   onDeleteTask: (taskId: string, workspaceKey: string) => void
   onOpenSettings: () => void
   onRenameProject: (repoRoot: string, newName: string) => void
-  onRenameTask: (taskId: string, newName: string) => void
+  onRenameTask: (taskId: string, workspaceKey: string, newName: string) => void
   onOpenInFinder: (path: string) => void
   onCopyText: (text: string) => void
   onRemoveProject: (repoRoot: string) => void
@@ -301,29 +306,48 @@ function ChatSidebar({
 
   const [menuState, setMenuState] = useState<SidebarMenuState>(null)
   const [renamingRepoRoot, setRenamingRepoRoot] = useState<string | null>(null)
-  const [renamingTaskId, setRenamingTaskId] = useState<string | null>(null)
+  const [renamingTask, setRenamingTask] = useState<Task | null>(null)
 
   const [pinnedTaskIds, setPinnedTaskIds] = useState<string[]>(() => readStringArraySetting('buddy.pinnedTaskIds'))
   const [collapsedProjectKeys, setCollapsedProjectKeys] = useState<string[]>(() => readStringArraySetting('buddy.collapsedProjectKeys'))
   const [expandedTaskProjects, setExpandedTaskProjects] = useState<Set<string>>(new Set())
   const [confirmState, setConfirmState] = useState<{ title: string; message: string; onConfirm: () => void } | null>(null)
+  const selectedMatches = tasks.filter(task=>task.task_id===selectedTaskId)
+  const selectedTaskKey = selectedTaskId && selectedWorkspaceKey
+    ? taskIdentity(selectedTaskId,selectedWorkspaceKey)
+    : selectedMatches.length===1 ? taskKey(selectedMatches[0]) : null
+  const scopedPins = scopeTaskPreferences(pinnedTaskIds, tasks)
+  const scopedProjects = scopeProjectPreferences(collapsedProjectKeys, tasks, projectNames)
+  const scopedNames = scopeTaskPreferenceMap(taskNames ?? {}, tasks)
+  useEffect(() => {
+    if (isLoading || !tasks.length) return
+    if (JSON.stringify(scopedPins)!==JSON.stringify(pinnedTaskIds)) {
+      setPinnedTaskIds(scopedPins);writeStringArraySetting('buddy.pinnedTaskIds',scopedPins)
+    }
+    if (JSON.stringify(scopedProjects)!==JSON.stringify(collapsedProjectKeys)) {
+      setCollapsedProjectKeys(scopedProjects);writeStringArraySetting('buddy.collapsedProjectKeys',scopedProjects)
+    }
+  }, [tasks,isLoading,pinnedTaskIds,collapsedProjectKeys,projectNames])
+
 
   const closeMenu = useCallback(() => setMenuState(null), [])
 
   const togglePin = useCallback((taskId: string) => {
     setPinnedTaskIds(prev => {
-      const next = prev.includes(taskId) ? prev.filter(id => id !== taskId) : [...prev, taskId]
+      const safe = scopeTaskPreferences(prev,tasks)
+      const next = safe.includes(taskId) ? safe.filter(id => id !== taskId) : [...safe, taskId]
       writeStringArraySetting('buddy.pinnedTaskIds', next)
       return next
     })
-  }, [])
+  }, [tasks])
 
   const toggleProject = useCallback((projectKey: string) => {
     setCollapsedProjectKeys(prev => {
-      const wasCollapsed = prev.includes(projectKey)
+      const safe = scopeProjectPreferences(prev,tasks,projectNames)
+      const wasCollapsed = safe.includes(projectKey)
       const next = wasCollapsed
-        ? prev.filter(key => key !== projectKey)
-        : [...prev, projectKey]
+        ? safe.filter(key => key !== projectKey)
+        : [...safe, projectKey]
       writeStringArraySetting('buddy.collapsedProjectKeys', next)
       // When expanding a project, reset task expand state so only first 10 tasks show
       if (wasCollapsed) {
@@ -336,7 +360,7 @@ function ChatSidebar({
       }
       return next
     })
-  }, [])
+  }, [tasks,projectNames])
 
   const toggleTaskExpand = useCallback((projectKey: string) => {
     setExpandedTaskProjects(prev => {
@@ -347,23 +371,7 @@ function ChatSidebar({
     })
   }, [])
 
-  // Drop stale pins (deleted tasks)
-  const validPinnedIds = pinnedTaskIds.filter(id => tasks.some(t => t.task_id === id))
-  const pinnedTasks = validPinnedIds
-    .map(id => tasks.find(t => t.task_id === id)!)
-    .filter(Boolean)
-  const unpinnedTasks = tasks.filter(t => !validPinnedIds.includes(t.task_id))
-
-  const groupedTasks = unpinnedTasks.reduce<Record<string, Task[]>>((acc, task) => {
-    const key = projectNameForTask(task, projectNames)
-    if (!acc[key]) acc[key] = []
-    acc[key].push(task)
-    return acc
-  }, {})
-
-  Object.values(groupedTasks).forEach(list => {
-    list.sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''))
-  })
+  const { pinnedTasks, groupedTasks } = groupTasks(tasks, scopedPins)
 
   // Open the project menu from the "..." button (right-aligned to the button) or a right-click.
   const openProjectMenu = useCallback((repoRoot: string, projectName: string, anchor: SidebarMenuAnchor) => {
@@ -461,13 +469,13 @@ function ChatSidebar({
               <>
                 <div className="px-2 pt-2 pb-1 text-xs text-fg-muted font-medium">{t('sidebar.pinned')}</div>
                 {pinnedTasks.map((task) => {
-                  const isSelected = selectedTaskId === task.task_id
-                  const unread = isTaskUnread(task, selectedTaskId)
+                  const isSelected = selectedTaskKey === taskKey(task)
+                  const unread = isTaskUnread(task, selectedTaskKey)
                   const proj = projectNameForTask(task, projectNames)
-                  const displayName = displayNameForTask(task, taskNames)
+                  const displayName = displayNameForTask(task, scopedNames)
                   return (
                     <div
-                      key={task.task_id}
+                      key={taskKey(task)}
                       onClick={() => onSelectTask(task.task_id, task.workspace_key)}
                       onContextMenu={(e) => {
                         e.preventDefault()
@@ -509,7 +517,7 @@ function ChatSidebar({
                           </button>
                           <button
                             type="button"
-                            onClick={(e) => { e.stopPropagation(); togglePin(task.task_id) }}
+                            onClick={(e) => { e.stopPropagation(); togglePin(taskKey(task)) }}
                             className="w-5 h-5 flex items-center justify-center rounded text-accent hover:text-accent-hover hover:bg-bg-muted"
                             title={t('sidebar.tooltipUnpin')}
                           >
@@ -524,9 +532,10 @@ function ChatSidebar({
             )}
             <div className="px-2 pt-2 pb-1 text-xs text-fg-muted font-medium">{t('sidebar.projects')}</div>
             {Object.entries(groupedTasks).map(([projectKey, workspaceTasks]) => {
-              const hasSelected = workspaceTasks.some(t => t.task_id === selectedTaskId)
+              const hasSelected = workspaceTasks.some(t => taskKey(t) === selectedTaskKey)
               const repoRoot = workspaceTasks[0]?.repo_root || ''
-              const isCollapsed = collapsedProjectKeys.includes(projectKey)
+              const projectLabel = projectNameForTask(workspaceTasks[0], projectNames)
+              const isCollapsed = scopedProjects.includes(projectKey)
               const isExpanded = !isCollapsed
               return (
                 <div key={projectKey} className="mb-0">
@@ -538,7 +547,7 @@ function ChatSidebar({
                     onContextMenu={(e) => {
                       e.preventDefault()
                       e.stopPropagation()
-                      openProjectMenu(repoRoot, projectKey, { x: e.clientX, y: e.clientY, align: 'left' })
+                      openProjectMenu(repoRoot, projectLabel, { x: e.clientX, y: e.clientY, align: 'left' })
                     }}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
@@ -546,19 +555,19 @@ function ChatSidebar({
                         toggleProject(projectKey)
                       }
                     }}
-                    title={repoRoot || projectKey}
+                    title={repoRoot || projectLabel}
                     className={`group flex items-center gap-2 px-2 py-1 text-sm rounded-md hover:bg-bg-subtle cursor-pointer focus:outline-none ${
                     hasSelected ? 'text-fg' : 'text-fg-secondary'
                   }`}>
                     <FolderIcon isOpen={isExpanded} />
-                    <span className="truncate flex-1">{projectKey}</span>
+                    <span className="truncate flex-1">{projectLabel}</span>
                     <div className="relative">
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation()
                           const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
-                          openProjectMenu(repoRoot, projectKey, { x: rect.right, y: rect.bottom, align: 'right' })
+                          openProjectMenu(repoRoot, projectLabel, { x: rect.right, y: rect.bottom, align: 'right' })
                         }}
                         className={`w-5 h-5 flex items-center justify-center rounded text-fg-muted hover:text-fg hover:bg-bg-muted transition-opacity ${menuState?.kind === 'project' && menuState.repoRoot === repoRoot ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`}
                         title={t('sidebar.tooltipMore')}
@@ -580,13 +589,13 @@ function ChatSidebar({
                   ) : (
                     <div className="pt-0.5">
                       {(expandedTaskProjects.has(projectKey) ? workspaceTasks : workspaceTasks.slice(0, 10)).map((task) => {
-                      const isSelected = selectedTaskId === task.task_id
-                      const unread = isTaskUnread(task, selectedTaskId)
-                      const displayName = displayNameForTask(task, taskNames)
-                      const isPinned = pinnedTaskIds.includes(task.task_id)
+                      const isSelected = selectedTaskKey === taskKey(task)
+                      const unread = isTaskUnread(task, selectedTaskKey)
+                      const displayName = displayNameForTask(task, scopedNames)
+                      const isPinned = scopedPins.includes(taskKey(task))
                       return (
                         <div
-                          key={task.task_id}
+                          key={taskKey(task)}
                           onClick={() => onSelectTask(task.task_id, task.workspace_key)}
                           onContextMenu={(e) => {
                             e.preventDefault()
@@ -627,7 +636,7 @@ function ChatSidebar({
                               </button>
                               <button
                                 type="button"
-                                onClick={(e) => { e.stopPropagation(); togglePin(task.task_id) }}
+                                onClick={(e) => { e.stopPropagation(); togglePin(taskKey(task)) }}
                                 className={`w-5 h-5 flex items-center justify-center rounded hover:bg-bg-muted ${isPinned ? 'text-accent hover:text-accent-hover' : 'text-fg-muted hover:text-accent'}`}
                                 title={isPinned ? t('sidebar.tooltipUnpin') : t('sidebar.tooltipPin')}
                               >
@@ -676,10 +685,10 @@ function ChatSidebar({
           ) : (
             <TaskActionsMenu
               isPinned={menuState.isPinned}
-              onRename={() => { setMenuState(null); setRenamingTaskId(menuState.task.task_id) }}
+              onRename={() => { setMenuState(null); setRenamingTask(menuState.task) }}
               onCopyName={() => { setMenuState(null); onCopyText(menuState.displayName) }}
               onOpenInFinder={() => { setMenuState(null); onOpenInFinder(menuState.task.task_dir) }}
-              onTogglePin={() => { setMenuState(null); togglePin(menuState.task.task_id) }}
+              onTogglePin={() => { setMenuState(null); togglePin(taskKey(menuState.task)) }}
               onDelete={() => {
                 setMenuState(null)
                 setConfirmState({
@@ -706,15 +715,15 @@ function ChatSidebar({
         />
       )}
 
-      {renamingTaskId && (
+      {renamingTask && (
         <RenameDialog
-          currentName={taskNames[renamingTaskId] || renamingTaskId}
+          currentName={displayNameForTask(renamingTask,scopedNames)}
           title={t('sidebar.renameTaskTitle')}
           onConfirm={(newName) => {
-            onRenameTask(renamingTaskId, newName)
-            setRenamingTaskId(null)
+            onRenameTask(renamingTask.task_id, renamingTask.workspace_key, newName)
+            setRenamingTask(null)
           }}
-          onCancel={() => setRenamingTaskId(null)}
+          onCancel={() => setRenamingTask(null)}
           t={t}
         />
       )}

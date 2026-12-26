@@ -1537,9 +1537,7 @@ export class BuddyRunner {
         return this.executeActorInner(taskId, workspaceKey, actor, runId, userMessage, signal, compactRetries, upgradeRetries + 1)
       }
 
-      await this.markFailed(taskId, workspaceKey, actor, failureMessage, runId, {
-        allowBreakConfirmation: !isLauncherConfigError(error)
-      })
+      await this.markFailed(taskId, workspaceKey, actor, failureMessage, runId)
       throw error
     } finally {
       serviceRun?.close()
@@ -1815,8 +1813,7 @@ export class BuddyRunner {
     workspaceKey: string,
     actor: string,
     message: string,
-    runId?: string,
-    options: { allowBreakConfirmation?: boolean } = {}
+    runId?: string
   ): Promise<void> {
     // Guard: if the task was interrupted (active_run changed), skip marking failed
     if (runId) {
@@ -1834,52 +1831,9 @@ export class BuddyRunner {
     const pendingBreak = stateBefore.pending_break
     const otherActorBreak = pendingBreak?.actor && pendingBreak.actor !== actor ? pendingBreak : null
 
-    // A launcher configuration failure happens before the actor can review the
-    // task. Preserve the pending break for a retry instead of confirming it.
-    if (otherActorBreak && options.allowBreakConfirmation !== false) {
-      const cleaned = await this.cleanupServices(taskId, workspaceKey)
-      const round = stateBefore.round ?? 0
-      await this.store.updateTaskState(taskId, workspaceKey, (state) => ({
-        ...state,
-        status: cleaned ? 'DONE' : 'PAUSED',
-        active_run: null,
-        pending_break: null,
-        updated_at: failure.ts
-      }))
-      if (!cleaned) { this.onTaskTerminal?.(workspaceKey); return }
-      await this.store.appendTaskEvent(taskId, workspaceKey, {
-        type: 'actor.failed',
-        actor,
-        run_id: runId,
-        payload: { error: message, run_id: runId }
-      })
-      await this.store.appendTranscript(
-        taskId,
-        workspaceKey,
-        'system',
-        `${actorDisplayName(otherActorBreak.actor)} 请求结束任务，${actorDisplayName(actor)} 因错误无法继续，自动确认结束。`,
-        { kind: 'round_notice', round }
-      )
-      await this.store.appendTaskEvent(taskId, workspaceKey, {
-        type: 'task.done',
-        payload: {
-          reason: 'break_confirmed_on_failure',
-          first_actor: otherActorBreak.actor,
-          second_actor: actor,
-          round
-        }
-      })
-      // Send system notification for task completion via failure
-      if (this.notifier) {
-        await this.notifier.notifyTaskDone(taskId, workspaceKey, 'break_confirmed_on_failure', {
-          first: otherActorBreak.actor,
-          second: actor
-        })
-      }
-      this.onTaskTerminal?.(workspaceKey)
-      return
-    }
-
+    // A process/API failure cannot attest to the other actor's work. Retain the
+    // original pending break and queued instructions for the same actor's retry.
+    // Never clean up or emit task.done without an explicit second confirmation.
     const newConsecutiveFailures = (stateBefore.consecutive_failures ?? 0) + 1
     const globalSettings = await this.store.readGlobalSettings()
     const maxConsecutiveFailures = globalSettings.max_consecutive_failures ?? 10
@@ -1889,6 +1843,7 @@ export class BuddyRunner {
       ...state,
       status: thresholdReached ? 'PAUSED' : 'FAILED',
       active_run: null,
+      next_actor: actor,
       consecutive_failures: newConsecutiveFailures,
       last_error: failure,
       latest_failure: failure,
@@ -1899,8 +1854,13 @@ export class BuddyRunner {
       type: 'actor.failed',
       actor,
       run_id: runId,
-      payload: { error: message, run_id: runId }
+      payload: { error: message, run_id: runId, ...(otherActorBreak ? { pending_confirmation: otherActorBreak.actor } : {}) }
     })
+    if (otherActorBreak) {
+      await this.store.appendTranscript(taskId, workspaceKey, 'system',
+        `${actorDisplayName(otherActorBreak.actor)} 已请求结束任务，但 ${actorDisplayName(actor)} 执行失败，尚未完成确认。重试后将继续审查。`,
+        { kind: 'break_confirmation_failed', round: stateBefore.round ?? 0, actor, pending_confirmation: otherActorBreak.actor })
+    }
     if (thresholdReached) {
       await this.store.appendTranscript(
         taskId,

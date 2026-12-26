@@ -411,7 +411,7 @@ describe('Sidebar', () => {
 
     // Right-clicking alone must not toggle pin state — the pin list is unchanged
     // until the user explicitly clicks Unpin.
-    expect(JSON.parse(window.localStorage.getItem('buddy.pinnedTaskIds') || '[]')).toEqual(['pinned'])
+    expect(JSON.parse(window.localStorage.getItem('buddy.pinnedTaskIds') || '[]')).toEqual(['task:'+JSON.stringify(['pinned-workspace','pinned'])])
 
     fireEvent.click(screen.getByText('Copy Task Name'))
     expect(onCopyText).toHaveBeenCalledWith('pinned')

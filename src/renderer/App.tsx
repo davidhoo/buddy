@@ -26,7 +26,7 @@ import { useUpdater } from './hooks/useUpdater'
 import { ACTOR_LABEL_KEY, Actor, modelOptionLabel } from './lib/format'
 import { isTaskReadyToStart, isTaskQueued, queuedPosition } from './lib/taskState'
 import type { Task } from '../shared/types'
-import { readStringArraySetting, visibleTasksForShortcuts, markTaskAsRead, readLastSelectedTask, saveLastSelectedTask, clearLastSelectedTask, readTaskNames, writeTaskNames } from './lib/taskList'
+import { readStringArraySetting, visibleTasksForShortcuts, markTaskAsRead, readLastSelectedTask, saveLastSelectedTask, clearLastSelectedTask, readTaskNames, writeTaskNames, taskIdentity, taskKey, scopeTaskPreferenceMap, migrateReadState } from './lib/taskList'
 import type { GlobalSettings, InstructionQueueItem, Attachment, AttachmentMeta, Launcher } from '../shared/types'
 import { IMAGE_EXTS, MIME_MAP, EXT_ICON_MAP, isImageAttachment, generateAttachmentId, ensureMimeType } from './lib/attachments'
 import { DEFAULT_LAUNCHER_ORDER, normalizeGlobalSettings, normalizeLauncher } from '../shared/defaults'
@@ -87,7 +87,17 @@ export default function App() {
   const { data: isHealthy, isLoading: isCheckingHealth, error: healthError } = useHealthCheck()
   const { data: bootstrap, isLoading: isLoadingBootstrap, error: bootstrapError } = useBootstrap()
   const { data: tasks = [], isLoading: isLoadingTasks, error: tasksError } = useTasks()
-  const { data: taskDetail } = useTaskDetail(selectedTaskId, selectedWorkspaceKey ?? undefined)
+  const selectedTaskKey = selectedTaskId && selectedWorkspaceKey ? taskIdentity(selectedTaskId, selectedWorkspaceKey) : null
+  const { data: taskDetail } = useTaskDetail(selectedTaskKey ? selectedTaskId : null, selectedWorkspaceKey ?? undefined)
+  const scopedTaskNames = useMemo(() => tasks.length ? scopeTaskPreferenceMap(taskNames, tasks) : taskNames, [tasks, taskNames])
+  useEffect(() => {
+    if (!isLoadingTasks && tasks.length) {
+      migrateReadState(tasks)
+      if (JSON.stringify(taskNames) !== JSON.stringify(scopedTaskNames)) {
+        setTaskNames(scopedTaskNames); writeTaskNames(scopedTaskNames)
+      }
+    }
+  }, [tasks, isLoadingTasks, taskNames, scopedTaskNames])
 
   const changesRepoRoot = taskDetail?.state?.repo_root || null
   const { data: changesGitStatus } = useGitStatus(changesRepoRoot)
@@ -112,9 +122,9 @@ export default function App() {
   useEffect(() => {
     if (isLoadingTasks || tasks.length === 0) return
     // If current selection still exists in tasks, keep it
-    if (selectedTaskId && tasks.some(t => t.task_id === selectedTaskId)) {
+    if (selectedTaskKey && tasks.some(t => taskKey(t) === selectedTaskKey)) {
       // Clear the ref once the just-created task appears in the list
-      if (justCreatedTaskId.current === selectedTaskId) {
+      if (justCreatedTaskId.current === selectedTaskKey) {
         justCreatedTaskId.current = null
       }
       return
@@ -122,20 +132,21 @@ export default function App() {
     // Skip auto-select if we just created a task that hasn't appeared in the list yet
     if (justCreatedTaskId.current) return
     // Otherwise auto-select the first (most recently updated) task
-    const firstTask = tasks[0]
+    const legacyMatches = selectedTaskId && !selectedWorkspaceKey ? tasks.filter(t=>t.task_id===selectedTaskId) : []
+    const firstTask = legacyMatches.length===1 ? legacyMatches[0] : tasks[0]
     setSelectedTaskId(firstTask.task_id)
     setSelectedWorkspaceKey(firstTask.workspace_key)
-    markTaskAsRead(firstTask.task_id)
+    markTaskAsRead(firstTask.task_id, firstTask.workspace_key)
     saveLastSelectedTask(firstTask.task_id, firstTask.workspace_key)
-  }, [tasks, isLoadingTasks, selectedTaskId])
+  }, [tasks, isLoadingTasks, selectedTaskId, selectedWorkspaceKey, selectedTaskKey])
 
   // Keep selected task's read state in sync while viewing
   // (handles updated_at bumps from backend during DONE transition, etc.)
   useEffect(() => {
     if (!selectedTaskId) return
-    const selectedTask = tasks.find(t => t.task_id === selectedTaskId)
-    if (selectedTask) markTaskAsRead(selectedTaskId)
-  }, [tasks, selectedTaskId])
+    const selectedTask = tasks.find(t => taskKey(t) === selectedTaskKey)
+    if (selectedTask) markTaskAsRead(selectedTask.task_id, selectedTask.workspace_key)
+  }, [tasks, selectedTaskId, selectedTaskKey])
 
   const createTask = useCreateTask()
   const deleteTask = useDeleteTask()
@@ -148,8 +159,8 @@ export default function App() {
   const clearInstructionQueue = useClearInstructionQueue()
   const interruptAndInsert = useInterruptAndInsert()
 
-  const currentDraft = selectedTaskId ? (drafts[selectedTaskId] ?? '') : ''
-  const currentAttachments = selectedTaskId ? (taskAttachments[selectedTaskId] ?? []) : []
+  const currentDraft = selectedTaskKey ? (drafts[selectedTaskKey] ?? '') : ''
+  const currentAttachments = selectedTaskKey ? (taskAttachments[selectedTaskKey] ?? []) : []
 
   // A startTask mutation is "retrying the health check" when it is in flight, not already
   // showing PINGING, and the task was previously in a connectivity-failed state.
@@ -158,28 +169,29 @@ export default function App() {
   const isRetryingHealthCheck = startTask.isPending && taskStatus !== 'PINGING' && healthCheckFailed
 
   const handleDraftChange = useCallback((value: string) => {
-    if (!selectedTaskId) return
-    setDrafts(prev => ({ ...prev, [selectedTaskId]: value }))
-  }, [selectedTaskId])
+    if (!selectedTaskKey) return
+    setDrafts(prev => ({ ...prev, [selectedTaskKey]: value }))
+  }, [selectedTaskKey])
 
   const handleAttachmentsChange = useCallback((attachments: Attachment[]) => {
-    if (!selectedTaskId) return
-    setTaskAttachments(prev => ({ ...prev, [selectedTaskId]: attachments }))
-  }, [selectedTaskId])
+    if (!selectedTaskKey) return
+    setTaskAttachments(prev => ({ ...prev, [selectedTaskKey]: attachments }))
+  }, [selectedTaskKey])
 
   const handleSelectTask = useCallback((taskId: string, workspaceKey: string) => {
     setSelectedTaskId(taskId)
     setSelectedWorkspaceKey(workspaceKey)
-    markTaskAsRead(taskId)
+    markTaskAsRead(taskId, workspaceKey)
     saveLastSelectedTask(taskId, workspaceKey)
   }, [])
 
   const handleDeleteTask = useCallback(async (taskId: string, workspaceKey: string) => {
     try {
       await deleteTask.mutateAsync({ taskId, workspaceKey })
-      setDrafts(prev => { const { [taskId]: _, ...rest } = prev; return rest })
-      setTaskAttachments(prev => { const { [taskId]: _, ...rest } = prev; return rest })
-      if (selectedTaskId === taskId) {
+      const key = taskIdentity(taskId, workspaceKey)
+      setDrafts(prev => { const { [key]: _, ...rest } = prev; return rest })
+      setTaskAttachments(prev => { const { [key]: _, ...rest } = prev; return rest })
+      if (selectedTaskKey === key) {
         setSelectedTaskId(null)
         setSelectedWorkspaceKey(null)
         clearLastSelectedTask()
@@ -188,7 +200,7 @@ export default function App() {
       console.error('Failed to delete task:', error)
       window.alert(t('sidebar.deleteFail', { message: error instanceof Error ? error.message : String(error) }))
     }
-  }, [deleteTask, selectedTaskId, t])
+  }, [deleteTask, selectedTaskKey, t])
 
   const handleRenameProject = useCallback((repoRoot: string, newName: string) => {
     setProjectNames(prev => {
@@ -198,9 +210,9 @@ export default function App() {
     })
   }, [])
 
-  const handleRenameTask = useCallback((taskId: string, newName: string) => {
+  const handleRenameTask = useCallback((taskId: string, workspaceKey: string, newName: string) => {
     setTaskNames(prev => {
-      const next = { ...prev, [taskId]: newName }
+      const next = { ...prev, [taskIdentity(taskId,workspaceKey)]: newName }
       writeTaskNames(next)
       return next
     })
@@ -231,12 +243,12 @@ export default function App() {
         console.error('Failed to delete task:', task.task_id, error)
       }
     }
-    if (projectTasks.some(t => t.task_id === selectedTaskId)) {
+    if (projectTasks.some(t => taskKey(t) === selectedTaskKey)) {
       setSelectedTaskId(null)
       setSelectedWorkspaceKey(null)
       clearLastSelectedTask()
     }
-  }, [tasks, deleteTask, selectedTaskId])
+  }, [tasks, deleteTask, selectedTaskKey])
 
   const handleCreateTask = useCallback(async (
     taskId: string,
@@ -296,8 +308,8 @@ export default function App() {
       }
       setSelectedTaskId(result.task)
       setSelectedWorkspaceKey(result.workspace_key)
-      justCreatedTaskId.current = result.task
-      markTaskAsRead(result.task)
+      justCreatedTaskId.current = taskIdentity(result.task,result.workspace_key)
+      markTaskAsRead(result.task,result.workspace_key)
       saveLastSelectedTask(result.task, result.workspace_key)
       setShowCreateModal(false)
       setPendingRepoRoot(null)
@@ -327,7 +339,7 @@ export default function App() {
     if (typeof pendingRepoRoot === 'string' && pendingRepoRoot) return pendingRepoRoot
     // Use the currently selected task's project path as default
     if (selectedTaskId) {
-      const selectedTask = tasks.find(t => t.task_id === selectedTaskId)
+      const selectedTask = tasks.find(t => taskKey(t) === selectedTaskKey)
       if (selectedTask?.repo_root) return selectedTask.repo_root
     }
     try {
@@ -338,9 +350,9 @@ export default function App() {
   })()
 
   const handleSendMessage = useCallback(async (message: string, actor?: string, attachments?: Attachment[]) => {
-    if (!selectedTaskId) return
-    setDrafts(prev => ({ ...prev, [selectedTaskId]: '' }))
-    setTaskAttachments(prev => ({ ...prev, [selectedTaskId]: [] }))
+    if (!selectedTaskId || !selectedWorkspaceKey || !selectedTaskKey) return
+    setDrafts(prev => ({ ...prev, [selectedTaskKey]: '' }))
+    setTaskAttachments(prev => ({ ...prev, [selectedTaskKey]: [] }))
 
     let enrichedMessage = message
     const attachmentMeta: AttachmentMeta[] = []
@@ -384,10 +396,10 @@ export default function App() {
         attachmentMeta: attachmentMeta.length > 0 ? attachmentMeta : undefined
       }
     })
-  }, [selectedTaskId, selectedWorkspaceKey, sendMessage])
+  }, [selectedTaskId, selectedWorkspaceKey, selectedTaskKey, sendMessage])
 
   const handleStartTask = useCallback((actor?: string) => {
-    if (!selectedTaskId) return
+    if (!selectedTaskId || !selectedWorkspaceKey) return
     startTask.mutate({
       taskId: selectedTaskId,
       data: {
@@ -400,7 +412,7 @@ export default function App() {
   // Retry connectivity check: re-run health check without resuming an actor run.
   // The runner clears the stale failed health_check and re-pings both actors.
   const handleRetryHealthCheck = useCallback(() => {
-    if (!selectedTaskId) return
+    if (!selectedTaskId || !selectedWorkspaceKey) return
     startTask.mutate({
       taskId: selectedTaskId,
       data: {
@@ -410,7 +422,7 @@ export default function App() {
   }, [selectedTaskId, selectedWorkspaceKey, startTask])
 
   const handleInterrupt = useCallback(() => {
-    if (!selectedTaskId) return
+    if (!selectedTaskId || !selectedWorkspaceKey) return
     interrupt.mutate({
       taskId: selectedTaskId,
       workspaceKey: selectedWorkspaceKey ?? undefined
@@ -418,16 +430,16 @@ export default function App() {
   }, [selectedTaskId, selectedWorkspaceKey, interrupt])
 
   const handleCancelTask = useCallback(() => {
-    if (!selectedTaskId) return
+    if (!selectedTaskId || !selectedWorkspaceKey) return
     cancelTask.mutate({ taskId: selectedTaskId, workspaceKey: selectedWorkspaceKey ?? undefined }, {
       onError: error => window.alert(error instanceof Error ? error.message : String(error))
     })
   }, [selectedTaskId, selectedWorkspaceKey, cancelTask])
 
   const handleEnqueueInstruction = useCallback(async (content: string, attachments?: Attachment[]) => {
-    if (!selectedTaskId || !selectedWorkspaceKey) return
-    setDrafts(prev => ({ ...prev, [selectedTaskId]: '' }))
-    setTaskAttachments(prev => ({ ...prev, [selectedTaskId]: [] }))
+    if (!selectedTaskId || !selectedWorkspaceKey || !selectedTaskKey) return
+    setDrafts(prev => ({ ...prev, [selectedTaskKey]: '' }))
+    setTaskAttachments(prev => ({ ...prev, [selectedTaskKey]: [] }))
 
     let enrichedContent = content
     const attachmentMeta: AttachmentMeta[] = []
@@ -468,7 +480,7 @@ export default function App() {
       content: enrichedContent,
       attachments: attachmentMeta.length > 0 ? attachmentMeta : undefined
     })
-  }, [selectedTaskId, selectedWorkspaceKey, enqueueInstruction])
+  }, [selectedTaskId, selectedWorkspaceKey, selectedTaskKey, enqueueInstruction])
 
   const handleDequeueInstruction = useCallback((itemId: string) => {
     if (!selectedTaskId || !selectedWorkspaceKey) return
@@ -477,7 +489,7 @@ export default function App() {
       workspaceKey: selectedWorkspaceKey,
       itemId
     })
-  }, [selectedTaskId, selectedWorkspaceKey, dequeueInstruction])
+  }, [selectedTaskId, selectedWorkspaceKey, selectedTaskKey, dequeueInstruction])
 
   const handleClearInstructionQueue = useCallback(() => {
     if (!selectedTaskId || !selectedWorkspaceKey) return
@@ -497,12 +509,12 @@ export default function App() {
   }, [selectedTaskId, selectedWorkspaceKey, interruptAndInsert])
 
   const handleEditInstruction = useCallback(async (item: InstructionQueueItem) => {
-    if (!selectedTaskId || !selectedWorkspaceKey) return
+    if (!selectedTaskId || !selectedWorkspaceKey || !selectedTaskKey) return
     // Strip [Attachments] block from content before putting it in draft
     const cleanedContent = item.content.replace(/\n*\[Attachments\]\n(?:- .*\n?)+/g, '').trim()
     setDrafts(prev => ({
       ...prev,
-      [selectedTaskId]: prev[selectedTaskId] ? `${prev[selectedTaskId]}\n${cleanedContent}` : cleanedContent
+      [selectedTaskKey]: prev[selectedTaskKey] ? `${prev[selectedTaskKey]}\n${cleanedContent}` : cleanedContent
     }))
 
     // Restore attachments to Composer
@@ -531,7 +543,7 @@ export default function App() {
       }
       setTaskAttachments(prev => ({
         ...prev,
-        [selectedTaskId]: [...(prev[selectedTaskId] ?? []), ...restored]
+        [selectedTaskKey]: [...(prev[selectedTaskKey] ?? []), ...restored]
       }))
     }
 
@@ -540,7 +552,7 @@ export default function App() {
       workspaceKey: selectedWorkspaceKey,
       itemId: item.id
     })
-  }, [selectedTaskId, selectedWorkspaceKey, dequeueInstruction])
+  }, [selectedTaskId, selectedWorkspaceKey, selectedTaskKey, dequeueInstruction])
 
   const selectVisibleTaskByOffset = useCallback((offset: number) => {
     const visibleTasks = visibleTasksForShortcuts(
@@ -550,12 +562,12 @@ export default function App() {
       readStringArraySetting('buddy.collapsedProjectKeys')
     )
     if (visibleTasks.length === 0) return
-    const currentIndex = visibleTasks.findIndex(task => task.task_id === selectedTaskId)
+    const currentIndex = visibleTasks.findIndex(task => taskKey(task) === selectedTaskKey)
     const baseIndex = currentIndex >= 0 ? currentIndex : 0
     const nextIndex = Math.max(0, Math.min(visibleTasks.length - 1, baseIndex + offset))
     const next = visibleTasks[nextIndex]
     if (next) handleSelectTask(next.task_id, next.workspace_key)
-  }, [handleSelectTask, projectNames, selectedTaskId, tasks])
+  }, [handleSelectTask, projectNames, selectedTaskKey, tasks])
 
   // Listen for native menu actions
   useEffect(() => {
@@ -662,6 +674,7 @@ export default function App() {
         width={sidebarWidth}
         tasks={tasks}
         selectedTaskId={selectedTaskId}
+        selectedWorkspaceKey={selectedWorkspaceKey}
         isLoading={isLoadingTasks}
         error={tasksError}
         isHealthy={isHealthy ?? false}
@@ -692,7 +705,7 @@ export default function App() {
         onCopyText={handleCopyText}
         onRemoveProject={handleRemoveProject}
         projectNames={projectNames}
-        taskNames={taskNames}
+        taskNames={scopedTaskNames}
       />
 
       {/* 右侧主区 */}

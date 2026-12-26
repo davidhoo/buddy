@@ -271,3 +271,14 @@ describe('custom_prompt', () => {
     expect(prompt).not.toContain('## Custom instructions')
   })
 })
+
+import { selectRecentTranscript } from '../../../src/main/buddy/prompts'
+
+describe('recent context for extensible agents',()=>{
+ it('preserves CodeBuddy and custom Agent context outside the recent window',()=>{
+  const initial=[{role:'codebuddy',content:'review',ts:'2026-01-01T00:00:00Z'},{role:'custom_agent',content:'prior',ts:'2026-01-01T00:00:01Z'}]
+  const later=Array.from({length:7},(_,i)=>({role:'agy',content:'round '+i,ts:'2026-01-01T00:01:0'+i+'Z'}))
+  const roles=selectRecentTranscript([...initial,...later]).map(row=>row.role)
+  expect(roles).toContain('codebuddy');expect(roles).toContain('custom_agent')
+ })
+})

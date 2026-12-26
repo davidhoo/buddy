@@ -239,7 +239,10 @@ export function selectRecentTranscript(transcript: TranscriptEntry[], window = 6
   const recentKeys = new Set(recent.map(rowKey))
   const earlier = transcript.slice(0, -window)
 
-  for (const role of ['human', ACTOR_CLAUDE, ACTOR_CODEX, ACTOR_CURSOR, ACTOR_AGY, ACTOR_OPENCODE, ACTOR_KIMI, ACTOR_DSH, ACTOR_WECODE_CLAUDE, ACTOR_WECODE_CODEX, ACTOR_WECODE_OPENCODE]) {
+  // Transcript already validates roles; include the most recent actual reply
+  // from *each* recorded agent, including newly registered/custom actors.
+  const roles = new Set(['human', ...transcript.filter(item => item.role !== 'system').map(item => item.role)])
+  for (const role of roles) {
     if (recent.some((item) => item.role === role)) continue
     const last = [...earlier].reverse().find((item) => item.role === role)
     if (last && !recentKeys.has(rowKey(last))) {

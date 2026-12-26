@@ -91,7 +91,7 @@ process.exit(0);
     expect(detail.state.consecutive_failures).toBe(1)
   })
 
-  it('auto-confirms pending break when other actor fails', async () => {
+  it('preserves pending break and queue when the reviewing actor fails', async () => {
     const root = await mkdtemp(join(tmpdir(), 'buddy-break-on-fail-'))
     const fake = join(root, 'fake-fail-break.js')
     await writeFile(fake, "process.stderr.write('API error\\n'); process.exit(1)\n")
@@ -108,7 +108,8 @@ process.exit(0);
     })
     await store.updateTaskState('demo', created.workspace_key, (state) => ({
       ...state,
-      pending_break: { actor: 'claude', round: 5 }
+      pending_break: { actor: 'claude', round: 5 },
+      instruction_queue: [{ id: 'queued', content: 'check later', created_at: new Date().toISOString() }]
     }))
 
     const runner = new BuddyRunner(store)
@@ -119,11 +120,18 @@ process.exit(0);
     })).rejects.toThrow()
 
     const detail = await store.getTaskDetail('demo', created.workspace_key)
-    expect(detail.state.status).toBe('DONE')
-    expect(detail.state.pending_break).toBeNull()
-    const doneEvent = detail.events.find((e) => e.type === 'task.done')
-    expect(doneEvent).toBeDefined()
-    expect(doneEvent?.payload.reason).toBe('break_confirmed_on_failure')
+    expect(detail.state.status).toBe('FAILED')
+    expect(detail.state.pending_break).toEqual({ actor: 'claude', round: 5 })
+    expect(detail.state.next_actor).toBe('opencode')
+    expect(detail.state.instruction_queue?.map(q=>q.id)).toEqual(['queued'])
+    expect(detail.events.some(e => e.type === 'task.done')).toBe(false)
+    expect(detail.transcript.some(e=>e.meta?.kind==='break_confirmation_failed')).toBe(true)
+    expect(detail.latest_failure?.actor).toBe('opencode')
+    const retry = new BuddyRunner(store, { executeLaunchers: false })
+    await retry.startTask('demo', {workspace_key:created.workspace_key})
+    const after = await store.getTaskDetail('demo', created.workspace_key)
+    expect(after.state.active_run?.actor).toBe('opencode')
+    expect(after.state.pending_break).toEqual({ actor: 'claude', round: 5 })
   })
 
   it('pauses task when consecutive failures reach max threshold', async () => {
