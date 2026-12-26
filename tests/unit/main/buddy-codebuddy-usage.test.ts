@@ -45,7 +45,7 @@ describe('CodeBuddy ACP accounting', () => {
     expect(turn.totals()).toMatchObject({ input: 200, output: 20, cache: 180, credits: .5 })
   })
 
-  it('pairs normalized and raw frames even when their message IDs differ, without collapsing identical calls', () => {
+  it('pairs normalized and raw frames by cache value without cross-contaminating or collapsing identical calls', () => {
     const turn = new CodeBuddyUsage()
     for (const n of [1, 2]) {
       turn.observe({
@@ -56,6 +56,80 @@ describe('CodeBuddy ACP accounting', () => {
       turn.observe(frame('raw-' + n, 120, .1, n * .1))
     }
     expect(turn.totals()).toMatchObject({ input: 240, output: 20, cache: 220, credits: .2 })
+
+    const mixedCache = new CodeBuddyUsage()
+    mixedCache.observe({
+      'codebuddy.ai/requestId': 'request', 'codebuddy.ai/messageId': 'norm-hi',
+      usage: { inputTokens: 120, outputTokens: 10, inputTokensDetails: [{ cached_tokens: 110 }] }
+    })
+    mixedCache.observe({
+      'codebuddy.ai/requestId': 'request', 'codebuddy.ai/messageId': 'norm-lo',
+      usage: { inputTokens: 120, outputTokens: 10, inputTokensDetails: [{ cached_tokens: 50 }] }
+    })
+    mixedCache.observe({
+      'codebuddy.ai/requestId': 'request', 'codebuddy.ai/messageId': 'raw-hi',
+      usage: { prompt_tokens: 120, completion_tokens: 10, prompt_tokens_details: { cached_tokens: 110 }, credit: .1 }
+    })
+    mixedCache.observe({
+      'codebuddy.ai/requestId': 'request', 'codebuddy.ai/messageId': 'raw-lo',
+      usage: { prompt_tokens: 120, completion_tokens: 10, prompt_tokens_details: { cached_tokens: 50 }, credit: .1 }
+    })
+    expect(mixedCache.totals()).toMatchObject({ input: 240, output: 20, cache: 160, credits: .2 })
+
+    // Unmatched extra normalized frame stays counted rather than silently dropping a genuine call.
+    mixedCache.observe({
+      'codebuddy.ai/requestId': 'request', 'codebuddy.ai/messageId': 'norm-extra',
+      usage: { inputTokens: 120, outputTokens: 10, inputTokensDetails: [{ cached_tokens: 30 }] }
+    })
+    expect(mixedCache.totals()).toMatchObject({ input: 360, output: 30, cache: 190, credits: .2 })
+  })
+
+  it('falls back to conversationRequestId for requestCredits without double-counting or overwriting explicit zero', () => {
+    const turn = new CodeBuddyUsage()
+    turn.observe({
+      'codebuddy.ai/requestId': 'req-1',
+      'codebuddy.ai/conversationRequestId': 'conv-1',
+      'codebuddy.ai/messageId': 'm1',
+      'codebuddy.ai/requestCredits': { 'conv-1': .5, unrelated: 99 },
+      usage: usage(120, .1)
+    })
+    expect(turn.totals()).toMatchObject({ input: 120, output: 10, cache: 110, credits: .5 })
+
+    const explicitZero = new CodeBuddyUsage()
+    explicitZero.observe({
+      'codebuddy.ai/requestId': 'req-2',
+      'codebuddy.ai/conversationRequestId': 'conv-2',
+      'codebuddy.ai/messageId': 'm2',
+      'codebuddy.ai/requestCredits': { 'req-2': 0, 'conv-2': .8 },
+      usage: usage(100, 0)
+    })
+    expect(explicitZero.totals()).toMatchObject({ input: 100, output: 10, cache: 90, credits: 0 })
+  })
+
+  it('keeps request tokens when a credit-usage stage row flushes late, and drops ambiguous stage rows', async () => {
+    const root = await makeRoot()
+    const project = join(root, 'projects')
+    await mkdir(project, { recursive: true })
+    const stageRow = (request: string, stageId: string, offset: number, credit: number) => JSON.stringify({
+      sessionId: 'demo', type: 'credit-usage', timestamp: start + offset,
+      providerData: { conversationRequestId: request, stageId, credit }
+    })
+    await writeFile(join(project, 'demo.jsonl'), [
+      row('r1', 'a', 6000, 100, 0),
+      stageRow('r1', 's1', 12500, .4),
+      row('r2', 'b', 16000, 80, 0),
+      stageRow('r2', 's2', 25000, .9),
+      row('r3', 'c', 26000, 50, .2)
+    ].join('\n'))
+    const windows = [
+      { runId: 'run1', start: start + 5000, end: start + 11000 },
+      { runId: 'run2', start: start + 15000, end: start + 21000 },
+      { runId: 'run3', start: start + 24000, end: start + 30000 }
+    ]
+    const matched = await readCodeBuddyRounds('demo', windows, root)
+    expect(matched.get('run1')?.totals()).toMatchObject({ input: 100, output: 10, cache: 90, credits: .4 })
+    expect(matched.get('run2')?.totals()).toMatchObject({ input: 80, output: 10, cache: 70, credits: 0 })
+    expect(matched.get('run3')?.totals()).toMatchObject({ input: 50, output: 10, cache: 40, credits: .2 })
   })
 
   it('keeps metadata scoped to the active CodeBuddy session and persists only numeric counters', async () => {

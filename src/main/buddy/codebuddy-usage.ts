@@ -27,7 +27,7 @@ function counters(raw: RecordValue, message: RecordValue = {}) {
 }
 type Counters = ReturnType<typeof counters>
 type Call = { request: string; message: string; usage: Counters; normalized?: boolean }
-type HistoryCall = Call & { session: string; time: number; model?: string }
+type HistoryCall = Call & { session: string; time: number; model?: string; stage?: boolean }
 export type UsageWindow = { runId: string; start: number; end: number }
 
 export class CodeBuddyUsage {
@@ -38,10 +38,14 @@ export class CodeBuddyUsage {
   // Updates are snapshots. Without a message ID, keep one snapshot rather
   // than inventing a new model call on every notification.
   observe(meta: RecordValue) {
-    const request = id(meta['codebuddy.ai/requestId']) ?? id(meta['codebuddy.ai/conversationRequestId'])
+    const requestId = id(meta['codebuddy.ai/requestId'])
+    const conversationRequestId = id(meta['codebuddy.ai/conversationRequestId'])
+    const request = requestId ?? conversationRequestId
     const message = id(meta['codebuddy.ai/messageId'])
     const raw = object(meta.usage)
-    const credit = request ? amount(object(meta['codebuddy.ai/requestCredits'])[request]) : undefined
+    const requestCredits = object(meta['codebuddy.ai/requestCredits'])
+    const credit = (requestId != null ? amount(requestCredits[requestId]) : undefined)
+      ?? (conversationRequestId != null ? amount(requestCredits[conversationRequestId]) : undefined)
     if (request && credit != null) {
       this.credits.set(request, Math.max(credit, this.credits.get(request) ?? 0))
     }
@@ -95,8 +99,13 @@ export class CodeBuddyUsage {
       raw.set(key, matches)
     }
     return visible.flatMap(call => {
-      const pair = call.normalized && raw.get(signature(call))?.pop()
-      if (!pair) return [call]
+      if (!call.normalized) return [call]
+      const candidates = raw.get(signature(call))
+      if (!candidates?.length) return [call]
+      const exactIndex = call.usage.cache != null
+        ? candidates.findIndex(c => c.usage.cache === call.usage.cache)
+        : -1
+      const [pair] = candidates.splice(exactIndex >= 0 ? exactIndex : 0, 1)
       if (call.usage.cache != null) pair.usage.cache = Math.max(call.usage.cache, pair.usage.cache ?? 0)
       pair.usage.credit ??= call.usage.credit
       return []
@@ -145,7 +154,7 @@ const sessions = new JsonlCache<HistoryCall>(line => {
   const usage = stage ? counters({ credit: data.credit })
     : counters(object(data.rawUsage), object(object(row.message).usage ?? data.usage))
   if (Object.values(usage).every(v => v == null)) return []
-  return [{ session, time, message, request, usage, model: id(data.requestModelId) }]
+  return [{ session, time, message, request, usage, model: id(data.requestModelId), stage: Boolean(stage) }]
 })
 
 export async function readCodeBuddyRounds(sessionId: string | undefined, windows: UsageWindow[], configDir?: string) {
@@ -171,12 +180,18 @@ export async function readCodeBuddyRounds(sessionId: string | undefined, windows
     }
     const byRun = new Map<string, HistoryCall[]>()
     for (const group of requests.values()) {
-      const hits = windows.filter(w => group.every(c => c.time >= w.start && c.time < w.end))
+      const calls = group.filter(c => !c.stage)
+      const primary = calls.length ? calls : group
+      const hits = windows.filter(w => primary.every(c => c.time >= w.start && c.time < w.end))
       if (hits.length !== 1) continue
-      const run = hits[0].runId
-      const records = byRun.get(run) ?? []
-      for (const call of group) records.push(call)
-      byRun.set(run, records)
+      const target = hits[0]
+      const invalidStage = group.some(c =>
+        c.stage && (c.time < target.start || windows.some(w => w !== target && c.time >= w.start && c.time < w.end)))
+      const kept = invalidStage ? calls : group
+      if (!kept.length) continue
+      const records = byRun.get(target.runId) ?? []
+      for (const call of kept) records.push(call)
+      byRun.set(target.runId, records)
     }
     for (const [run, records] of byRun) result.set(run, CodeBuddyUsage.fromHistory(records))
   } catch { /* optional local history is unavailable */ }
