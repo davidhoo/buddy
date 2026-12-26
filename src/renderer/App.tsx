@@ -26,7 +26,7 @@ import { useUpdater } from './hooks/useUpdater'
 import { ACTOR_LABEL_KEY, Actor, modelOptionLabel } from './lib/format'
 import { isTaskReadyToStart, isTaskQueued, queuedPosition } from './lib/taskState'
 import type { Task } from '../shared/types'
-import { readStringArraySetting, visibleTasksForShortcuts, markTaskAsRead, readLastSelectedTask, saveLastSelectedTask, clearLastSelectedTask, readTaskNames, writeTaskNames, taskIdentity, taskKey, scopeTaskPreferenceMap, migrateReadState, filterTaskList, scopeTaskPreferences, scopeProjectPreferences, type TaskListFilter } from './lib/taskList'
+import { readStringArraySetting, visibleTasksForShortcuts, markTaskAsRead, readLastSelectedTask, saveLastSelectedTask, clearLastSelectedTask, readTaskNames, writeTaskNames, taskIdentity, taskKey, scopeTaskPreferenceMap, migrateReadState, filterTaskList, scopeTaskPreferences, scopeProjectPreferences } from './lib/taskList'
 import type { GlobalSettings, InstructionQueueItem, Attachment, AttachmentMeta, Launcher } from '../shared/types'
 import { IMAGE_EXTS, MIME_MAP, EXT_ICON_MAP, isImageAttachment, generateAttachmentId, ensureMimeType } from './lib/attachments'
 import { DEFAULT_LAUNCHER_ORDER, normalizeGlobalSettings, normalizeLauncher } from '../shared/defaults'
@@ -57,7 +57,6 @@ export default function App() {
     } catch { return {} }
   })
   const [taskNames, setTaskNames] = useState<Record<string, string>>(() => readTaskNames())
-  const [taskFilter,setTaskFilter]=useState<TaskListFilter>('all')
   const [taskSearch,setTaskSearch]=useState('')
   const [debouncedSearch,setDebouncedSearch]=useState('')
   const [searchJump,setSearchJump]=useState<{taskKey:string;index:number;nonce:number}|null>(null)
@@ -98,7 +97,7 @@ export default function App() {
   const { data: taskDetail } = useTaskDetail(selectedTaskKey ? selectedTaskId : null, selectedWorkspaceKey ?? undefined)
   const scopedTaskNames = useMemo(() => tasks.length ? scopeTaskPreferenceMap(taskNames, tasks) : taskNames, [tasks, taskNames])
   const searchHits=useMemo(()=>Object.fromEntries((debouncedSearch===taskSearch.trim()?searchResults.data?.hits??[]:[]).map(hit=>[taskIdentity(hit.task_id,hit.workspace_key),hit])),[searchResults.data,debouncedSearch,taskSearch])
-  const filteredTasks=useMemo(()=>filterTaskList(tasks,taskFilter,taskSearch,scopedTaskNames,projectNames,searchHits),[tasks,taskFilter,taskSearch,scopedTaskNames,projectNames,searchHits])
+  const filteredTasks=useMemo(()=>filterTaskList(tasks,taskSearch,scopedTaskNames,projectNames,searchHits),[tasks,taskSearch,scopedTaskNames,projectNames,searchHits])
 
   useEffect(() => {
     if (!isLoadingTasks && tasks.length) {
@@ -687,7 +686,6 @@ export default function App() {
         tasks={tasks}
         visibleTasks={filteredTasks}
         searchQuery={taskSearch} onSearchChange={setTaskSearch}
-        taskFilter={taskFilter} onFilterChange={setTaskFilter}
         searchHits={searchHits}
         searching={!!taskSearch.trim()&&(taskSearch.trim()!==debouncedSearch||searchResults.isFetching)}
         searchTruncated={searchResults.data?.truncated&&taskSearch.trim()===debouncedSearch}

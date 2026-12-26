@@ -29,9 +29,8 @@ import { ResizeHandle } from './ResizeHandle'
 import { SidebarActionMenu, SidebarMenuItem, SidebarMenuDivider, type SidebarMenuAnchor } from './SidebarActionMenu'
 import { useT } from '../hooks/useI18n'
 import type { TFunction } from '../hooks/useI18n'
-import type { TranslationKey } from '../lib/i18n'
 import type { UpdateStatus, UpdaterErrorPhase } from '../hooks/useUpdater'
-import { projectNameForTask, readStringArraySetting, writeStringArraySetting, isTaskUnread, displayNameForTask, taskIdentity, taskKey, groupTasks, scopeTaskPreferences, scopeProjectPreferences, scopeTaskPreferenceMap, type TaskListFilter } from '../lib/taskList'
+import { projectNameForTask, readStringArraySetting, writeStringArraySetting, isTaskUnread, displayNameForTask, taskIdentity, taskKey, groupTasks, scopeTaskPreferences, scopeProjectPreferences, scopeTaskPreferenceMap } from '../lib/taskList'
 import logo from '../assets/logo.png'
 
 import type { SettingsTab } from './SettingsContent'
@@ -44,8 +43,6 @@ interface SidebarProps {
   visibleTasks?:Task[]
   searchQuery?:string
   onSearchChange?:(value:string)=>void
-  taskFilter?:TaskListFilter
-  onFilterChange?:(filter:TaskListFilter)=>void
   searchHits?:Record<string,TaskSearchHit>
   searching?:boolean
   searchTruncated?:boolean
@@ -83,7 +80,7 @@ export function Sidebar({
   isOpen,
   width,
   tasks,
-  visibleTasks,searchQuery,onSearchChange,taskFilter,onFilterChange,searchHits,searching,searchTruncated,onArchiveTask,
+  visibleTasks,searchQuery,onSearchChange,searchHits,searching,searchTruncated,onArchiveTask,
   selectedTaskId,
   selectedWorkspaceKey,
   isLoading,
@@ -142,7 +139,7 @@ export function Sidebar({
         />
       ) : (
         <ChatSidebar
-          tasks={tasks} visibleTasks={visibleTasks} searchQuery={searchQuery} onSearchChange={onSearchChange} taskFilter={taskFilter} onFilterChange={onFilterChange} searchHits={searchHits} searching={searching} searchTruncated={searchTruncated} onArchiveTask={onArchiveTask}
+          tasks={tasks} visibleTasks={visibleTasks} searchQuery={searchQuery} onSearchChange={onSearchChange} searchHits={searchHits} searching={searching} searchTruncated={searchTruncated} onArchiveTask={onArchiveTask}
           selectedTaskId={selectedTaskId}
           selectedWorkspaceKey={selectedWorkspaceKey}
           isLoading={isLoading}
@@ -255,7 +252,7 @@ function SettingsMenuItem({ label, icon, active, onClick }: {
 
 function ChatSidebar({
   tasks,
-  visibleTasks,searchQuery,onSearchChange,taskFilter,onFilterChange,searchHits,searching,searchTruncated,onArchiveTask,
+  visibleTasks,searchQuery,onSearchChange,searchHits,searching,searchTruncated,onArchiveTask,
   selectedTaskId,
   selectedWorkspaceKey,
   isLoading,
@@ -282,8 +279,6 @@ function ChatSidebar({
   visibleTasks?:Task[]
   searchQuery?:string
   onSearchChange?:(value:string)=>void
-  taskFilter?:TaskListFilter
-  onFilterChange?:(filter:TaskListFilter)=>void
   searchHits?:Record<string,TaskSearchHit>
   searching?:boolean
   searchTruncated?:boolean
@@ -470,9 +465,6 @@ function ChatSidebar({
           <Search size={13}/><input aria-label={t('sidebar.taskSearch')} value={searchQuery??''} onChange={e=>onSearchChange(e.target.value)} placeholder={t('sidebar.taskSearch')} className="w-full min-w-0 text-xs bg-transparent text-fg outline-none"/>
           {searching&&<span className="animate-pulse">…</span>}
         </label>
-        <select aria-label={t('sidebar.taskFilter')} value={taskFilter??'all'} onChange={e=>onFilterChange?.(e.target.value as TaskListFilter)} className="rounded border border-border bg-bg px-2 py-1 text-xs">
-          {(['all','running','failed','pending','archived'] as const).map(filter=><option key={filter} value={filter}>{t(('sidebar.filter.'+filter) as TranslationKey)}</option>)}
-        </select>
         {searchTruncated&&<span className="text-xs text-fg-muted">{t('sidebar.searchLimited')}</span>}
       </div>}
       <div className="flex-1 overflow-y-auto overflow-x-hidden px-2">

@@ -61,13 +61,14 @@ describe('workspace-scoped preferences',()=>{
  })
 })
 
-it('filters pending/archived and searches local display names without conflating workspaces',()=>{
- const live={...task('same','/a/repo',''),status:'RUNNING_AGY' as const,pending_confirmation:true}
- const archived={...task('same','/b/repo',''),workspace_key:'other',status:'DONE' as const,archived_at:'2026-01-01'}
- const all=[live,archived]
- expect(filterTaskList(all,'all','',{}, {},{})).toEqual([live])
- expect(filterTaskList(all,'pending','',{}, {},{})).toEqual([live])
- expect(filterTaskList(all,'running','same',{}, {},{})).toEqual([live])
- expect(filterTaskList(all,'archived','',{}, {},{})).toEqual([archived])
- expect(filterTaskList(all,'all','unique alias',{[taskKey(archived)]:'unique alias'},{},{})).toEqual([archived])
+it('searches across all statuses and only hides archived tasks when the query is empty', () => {
+  const live = { ...task('same', '/a/repo', ''), status: 'RUNNING_AGY' as const, pending_confirmation: true }
+  const failed = { ...task('same-failed', '/b/repo', ''), status: 'FAILED' as const }
+  const archived = { ...task('same', '/c/repo', ''), workspace_key: 'other', status: 'DONE' as const, archived_at: '2026-01-01' }
+  const all = [live, failed, archived]
+  expect(filterTaskList(all, '  ', {}, {}, {})).toEqual([live, failed])
+  expect(filterTaskList(all, ' SAME ', {}, {}, {})).toEqual(all)
+  expect(filterTaskList(all, 'unique alias', { [taskKey(archived)]: 'unique alias' }, {}, {})).toEqual([archived])
+  const hit = { task_id: 'same', workspace_key: 'other', field: 'transcript' as const, snippet: 'needle', transcriptIndex: 2 }
+  expect(filterTaskList(all, 'needle', {}, {}, { [taskKey(archived)]: hit })).toEqual([archived])
 })
