@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ListOrdered, CornerDownRight, Trash2, Sparkles, Plus, FileCode2, FileText, File, FileJson, FileArchive, FileSpreadsheet, Image as ImageIcon } from 'lucide-react'
-import { TaskDetail, InstructionQueueItem, Attachment, AttachmentMeta } from '../../shared/types'
+import { TaskDetail, InstructionQueueItem, Attachment, AttachmentMeta, TranscriptEntry } from '../../shared/types'
 import { MessageBubble } from './MessageBubble'
-import { RunningStatusMessage, RunningDetailPanel } from './RunningStatusMessage'
+import { RunningStatusMessage } from './RunningStatusMessage'
 import { Composer } from './Composer'
 import { QueueMenu } from './InstructionQueue'
 import { isTaskReadyToStart } from '../lib/taskState'
-import { useActorStream } from '../hooks/useBuddy'
+import { taskActors, decodeErrorText } from '../lib/format'
+import { CheckCircle2, ChevronRight, CircleAlert, RotateCw } from 'lucide-react'
 
 import { useT } from '../hooks/useI18n'
 import { handleLocalFileLinkClick, renderMarkdown } from '../lib/markdown'
@@ -105,92 +106,122 @@ interface ChatAreaProps {
 export function ChatArea({ task, hasAnyTasks, onSendMessage, onStartTask, onInterrupt, onEnqueueInstruction, onInterruptAndInsert, onDequeueInstruction, onEditInstruction, onClearInstructionQueue, onCreateTask, onRetryHealthCheck, isRetryingHealthCheck, onViewChanges, draft, onDraftChange, attachments, onAttachmentsChange }: ChatAreaProps) {
   const t = useT()
   const transcriptRef = useRef<HTMLDivElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
   const [showScrollBtn, setShowScrollBtn] = useState(false)
-  const [detailExpanded, setDetailExpanded] = useState(false)
-  const userScrolledUp = useRef(false)
-
+  const [queueExpanded, setQueueExpanded] = useState(true)
+  const [briefExpanded, setBriefExpanded] = useState(false)
+  const [navPreview, setNavPreview] = useState('')
+  const followBottom = useRef(true)
+  const readingPositions = useRef(new Map<string, { top: number; follow: boolean }>())
+  const taskKey = task ? JSON.stringify([task.workspace_key, task.task_id]) : ''
   const status = task?.state?.status
   const isRunning = status?.startsWith('RUNNING_') || status === 'PINGING' || false
-  const activeRunId = task?.state?.active_run?.run_id ?? null
-  const activeActor = task?.state?.active_run?.actor ?? null
-  const streamLines = useActorStream(task?.task_id ?? null, activeRunId ?? null)
-
-  const lastActorMessage = useMemo(() => {
-    if (!activeActor || !task?.transcript) return undefined
-    for (let i = task.transcript.length - 1; i >= 0; i--) {
-      if (task.transcript[i].role === activeActor) {
-        return task.transcript[i].content
-      }
+  const activeRun = task?.state?.active_run
+  const { impl } = taskActors(task?.settings)
+  const activeInHistory = !!activeRun?.run_id && !!task?.transcript.some(entry => entry.meta?.run_id === activeRun.run_id)
+  const incompleteRun = useMemo(() => {
+    if (!task || !['PAUSED', 'FAILED'].includes(task.state.status)) return undefined
+    const events = task.events ?? []
+    let last: (typeof events)[number] | undefined
+    for (let i=events.length-1; i>=0; i--) {
+      if (['actor.started','actor.completed','actor.failed','actor.interrupted'].includes(events[i].type)) { last=events[i]; break }
     }
-    return undefined
-  }, [activeActor, task?.transcript])
-
-  // Collapse detail panel only on terminal states
-  useEffect(() => {
-    if (status === 'DONE' || status === 'PAUSED' || status === 'READY' || status === 'FAILED') {
-      setDetailExpanded(false)
-    }
-  }, [status])
-
-  const handleToggleExpand = useCallback(() => {
-    setDetailExpanded(prev => {
-      if (!prev) {
-        setTimeout(() => {
-          const el = transcriptRef.current
-          if (el) el.scrollTop = el.scrollHeight
-        }, 0)
-      }
-      return !prev
-    })
-  }, [])
-
-  const isNearBottom = useCallback(() => {
-    const el = transcriptRef.current
-    if (!el) return true
-    return el.scrollHeight - el.scrollTop - el.clientHeight < 60
-  }, [])
-
-  const handleScroll = useCallback(() => {
-    const near = isNearBottom()
-    userScrolledUp.current = !near
-    setShowScrollBtn(!near)
-  }, [isNearBottom])
+    if (!last || !['actor.failed','actor.interrupted'].includes(last.type)) return undefined
+    const run = last.run_id ?? (typeof last.payload.run_id === 'string' ? last.payload.run_id : undefined)
+    if (!run || task.transcript.some(entry => entry.meta?.run_id === run && entry.role !== 'system')) return undefined
+    const start = task.events.find(e => e.type === 'actor.started' && e.run_id === run)
+    return start?.actor ? { actor: start.actor, started_at: start.ts, run_id: run } : undefined
+  }, [task])
+  const shownRun = isRunning && !activeInHistory ? activeRun : incompleteRun
 
   const scrollToBottom = useCallback(() => {
     const el = transcriptRef.current
     if (el) {
+      followBottom.current = true
       el.scrollTop = el.scrollHeight
-      userScrolledUp.current = false
       setShowScrollBtn(false)
     }
   }, [])
 
   useEffect(() => {
     const el = transcriptRef.current
+    const saved = readingPositions.current.get(taskKey)
+    followBottom.current = saved?.follow ?? true
+    setBriefExpanded(false)
+    setNavPreview('')
     if (!el) return
-    el.addEventListener('scroll', handleScroll, { passive: true })
-    return () => el.removeEventListener('scroll', handleScroll)
-  }, [handleScroll])
-
-  useEffect(() => {
-    if (transcriptRef.current && !userScrolledUp.current) {
-      transcriptRef.current.scrollTop = transcriptRef.current.scrollHeight
+    if (followBottom.current) scrollToBottom()
+    else { el.scrollTop = saved?.top ?? 0; setShowScrollBtn(true) }
+    const handleScroll = () => {
+      const near = el.scrollHeight - el.scrollTop - el.clientHeight < 60
+      followBottom.current = near
+      setShowScrollBtn(!near)
+      readingPositions.current.set(taskKey, { top: el.scrollTop, follow: near })
+      if (readingPositions.current.size > 64) readingPositions.current.delete(readingPositions.current.keys().next().value!)
     }
-  }, [task?.transcript, task?.state?.status, task?.state?.active_run?.actor])
+    el.addEventListener('scroll', handleScroll, { passive: true })
+    const selectionChanged = () => {
+      const selection = window.getSelection()
+      if (selection && !selection.isCollapsed && selection.anchorNode && el.contains(selection.anchorNode)) {
+        followBottom.current = false
+        setShowScrollBtn(true)
+      }
+    }
+    document.addEventListener('selectionchange', selectionChanged)
+    return () => {
+      el.removeEventListener('scroll', handleScroll)
+      document.removeEventListener('selectionchange', selectionChanged)
+    }
+  }, [taskKey, scrollToBottom])
 
+  // Streaming child updates never rerender the whole conversation. Observe
+  // only content height; respect users reading earlier messages.
   useEffect(() => {
-    userScrolledUp.current = false
-    setShowScrollBtn(false)
-  }, [task?.task_id])
+    const content = contentRef.current
+    if (!content || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      if (followBottom.current) scrollToBottom()
+    })
+    observer.observe(content)
+    return () => observer.disconnect()
+  }, [taskKey, scrollToBottom])
+
+  const entries = useMemo(() => {
+    const transcript = task?.transcript ?? []
+    const rows: Array<{ index: number; entry: TranscriptEntry; readyWith?: TranscriptEntry }> = []
+    for (let i = 0; i < transcript.length; i++) {
+      const entry = transcript[i]
+      const next = transcript[i + 1]
+      if (entry.role === 'system' && entry.meta?.kind === 'health_check' && entry.content === 'health_check.started' &&
+          next?.role === 'system' && next.meta?.kind === 'health_check' && next.content === 'health_check.passed') {
+        rows.push({ index: i, entry, readyWith: next }); i++
+      } else rows.push({ index: i, entry })
+    }
+    return rows
+  }, [task?.transcript])
+  const navRows = useMemo(() => entries.filter(row => row.entry.role !== 'system'), [entries])
+  const jumpTo = (index: number) => {
+    const target = contentRef.current?.querySelector<HTMLElement>(`[data-turn-index="${index}"]`)
+    if (!target || !transcriptRef.current) return
+    followBottom.current = false
+    setShowScrollBtn(true)
+    // Only move the transcript viewport, never the containing app.
+    const el = transcriptRef.current
+    el.scrollTop += target.getBoundingClientRect().top - el.getBoundingClientRect().top - 12
+    target.focus({ preventScroll: true })
+  }
 
   const isReady = isTaskReadyToStart(task?.state)
   const hasTranscript = (task?.transcript?.length ?? 0) > 0
   const taskText = (task?.task_text || '').trim()
   const showTaskBrief = !!task && !!taskText
+  const longBrief = taskText.length > 400 || taskText.split("\n").length > 6
 
   return (
-    <div className="flex-1 flex flex-col bg-bg-elevated min-w-0">
-      <div ref={transcriptRef} className="flex-1 overflow-y-auto px-6 py-4 min-h-0">
+    <div className="conversation-shell flex-1 flex flex-col bg-bg-elevated min-w-0">
+      <div className="conversation-scroll-wrap flex-1 min-h-0 relative">
+      <div ref={transcriptRef} className="conversation-scroll overflow-y-auto px-6 py-4 h-full min-h-0">
+        <div ref={contentRef} className="conversation-column" key={taskKey}>
         {!task ? (
           !hasAnyTasks ? (
             <div className="flex items-center justify-center h-full min-h-[60vh]">
@@ -220,13 +251,13 @@ export function ChatArea({ task, hasAnyTasks, onSendMessage, onStartTask, onInte
         ) : (
           <>
             {showTaskBrief && (
-              <div className="flex mb-3 justify-start">
-                <div className="message task-brief-card w-full">
+              <div className="flex mb-5 justify-end">
+                <div className="message msg-human task-brief-card">
                   <div className="message-head">
                     <span className="role">{t('chat.taskBrief')}</span>
                   </div>
                   <div
-                    className="message-body"
+                    className={`message-body ${longBrief && !briefExpanded ? "conversation-clamp" : ""}`}
                     dangerouslySetInnerHTML={{ __html: renderMarkdown(taskText) }}
                     onClick={(event) => {
                       handleLocalFileLinkClick(event, (error) => {
@@ -236,6 +267,7 @@ export function ChatArea({ task, hasAnyTasks, onSendMessage, onStartTask, onInte
                       })
                     }}
                   />
+                  {longBrief && <button type="button" className="turn-summary" aria-expanded={briefExpanded} onClick={() => setBriefExpanded(v => !v)}>{t(briefExpanded ? 'common.collapse' : 'common.expand')}</button>}
                 </div>
               </div>
             )}
@@ -247,36 +279,58 @@ export function ChatArea({ task, hasAnyTasks, onSendMessage, onStartTask, onInte
                 </div>
               </div>
             )}
-            {task.transcript.map((entry, index) => (
-              <MessageBubble
-                key={index}
-                entry={entry}
-                taskId={task.task_id}
-                workspaceKey={task.workspace_key}
-                onRetryHealthCheck={onRetryHealthCheck}
-                isRetryingHealthCheck={isRetryingHealthCheck}
-                onViewChanges={onViewChanges}
-              />
+            {entries.map(({ entry, index, readyWith }) => (
+              <div className="conversation-turn" key={index} data-turn-index={index} tabIndex={-1}>
+                {readyWith ? <details className="health-ready">
+                  <summary><CheckCircle2 size={14} /><span>{t('turn.ready')}</span><ChevronRight size={12} className="health-chevron"/></summary>
+                  <MessageBubble entry={entry} />
+                  <MessageBubble entry={readyWith} />
+                </details> : <MessageBubble
+                  entry={entry}
+                  taskId={task.task_id}
+                  workspaceKey={task.workspace_key}
+                  implementer={impl}
+                  onRetryHealthCheck={onRetryHealthCheck}
+                  isRetryingHealthCheck={isRetryingHealthCheck}
+                  onViewChanges={onViewChanges}
+                />}
+              </div>
             ))}
-            {isRunning && task.state.active_run?.actor && (
+            {shownRun?.actor && (
               <RunningStatusMessage
-                actor={task.state.active_run.actor}
-                startedAt={task.state.active_run.started_at}
-                round={task.state.round}
-                expanded={detailExpanded}
-                onToggleExpand={handleToggleExpand}
+                key={shownRun.run_id ?? shownRun.started_at}
+                actor={shownRun.actor}
+                startedAt={shownRun.started_at}
+                round={task.state.round + 1}
+                workspace={task.workspace_key}
+                task={task.task_id}
+                run={shownRun.run_id}
+                implementer={impl}
+                incomplete={!isRunning}
               />
             )}
-            {detailExpanded && activeActor && (
-              <RunningDetailPanel
-                actor={activeActor}
-                streamLines={streamLines}
-                lastMessage={lastActorMessage}
-                onCollapse={handleToggleExpand}
-              />
+            {!isRunning && task.latest_failure && !task.state.health_check?.failed_actor && ['FAILED','PAUSED'].includes(task.state.status) && (
+              <div className="conversation-error" role="alert">
+                <CircleAlert size={15} /><div className="min-w-0 flex-1">{decodeErrorText(task.latest_failure.message)}</div>
+                <button type="button" className="turn-summary" onClick={() => onStartTask(task.latest_failure?.actor)}><RotateCw size={13}/>{t('health_check.retry')}</button>
+              </div>
             )}
           </>
         )}
+        </div>
+      </div>
+      {navRows.length >= 6 && <>
+        <nav aria-label={t('turn.jump')} className="conversation-nav" onMouseLeave={() => setNavPreview('')}>
+          {navRows.map(({entry,index}) => {
+            const preview = entry.content.replace(/\s+/g, ' ').slice(0, 100)
+            return <button key={index} type="button" aria-label={`${t('turn.jump')} ${index + 1}: ${preview}`}
+              className={entry.role === 'human' ? 'human-tick' : ''}
+              onMouseEnter={() => setNavPreview(preview)} onFocus={() => setNavPreview(preview)} onBlur={() => setNavPreview('')}
+              onClick={() => { setNavPreview(''); jumpTo(index) }} />
+          })}
+        </nav>
+        {navPreview && <div className="conversation-nav-preview" role="tooltip">{navPreview}</div>}
+      </>}
       </div>
 
       {showScrollBtn && (
@@ -296,11 +350,12 @@ export function ChatArea({ task, hasAnyTasks, onSendMessage, onStartTask, onInte
       )}
 
       {!task && !hasAnyTasks ? null : (
-      <div className="px-4 pb-4">
+      <div className="conversation-composer px-6 pb-4"><div className="conversation-column">
         {(task?.state?.instruction_queue?.length ?? 0) > 0 && (
-          <div className="mx-8 -mb-px relative z-[2]">
+          <div className="queue-tray -mb-px relative z-[2]">
             <div className="border-t border-l border-r border-b-0 border-border rounded-t-lg bg-bg-elevated px-3 py-2 space-y-0.5">
-              {task!.state.instruction_queue!.map((item) => {
+              <button className="turn-summary" type="button" aria-expanded={queueExpanded} onClick={() => setQueueExpanded(v => !v)}><ChevronRight size={13} className={queueExpanded ? 'rotate-90' : ''}/>{t('turn.queue', { n: task!.state.instruction_queue!.length })}</button>
+              {queueExpanded && task!.state.instruction_queue!.map((item) => {
                 const cleanedContent = item.content.replace(/\n*\[Attachments\]\n(?:- .*\n?)+/g, '').trim()
                 const hasAttachments = (item.attachments?.length ?? 0) > 0
                 return (
@@ -353,7 +408,7 @@ export function ChatArea({ task, hasAnyTasks, onSendMessage, onStartTask, onInte
           attachments={attachments}
           onAttachmentsChange={onAttachmentsChange}
         />}
-      </div>
+      </div></div>
       )}
     </div>
   )

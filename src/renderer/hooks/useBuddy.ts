@@ -1,12 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '../lib/api'
-import { appendActorStreamLine, type ActorStreamLine } from '../lib/actor-stream'
 import type { GlobalSettings, GitCommitPushResult, GitDiffStats, GitRemote, GitStatusResult, RoundEventSummary, TaskEventEnvelope, TaskStats, GlobalAcpAdaptersStatus } from '../../shared/types'
 import type { TestLauncherResult } from '../../shared/types'
 import type { GitPushAvailability, GitPushResult } from '../../shared/types'
-
-export type { ActorStreamLine }
 
 export function useHealthCheck() {
   return useQuery({
@@ -33,7 +30,9 @@ export function useTasks() {
     return api.onTaskEvent((envelope: TaskEventEnvelope) => {
       if (envelope.event.type === 'actor.stdout') return
       void queryClient.invalidateQueries({ queryKey: ['tasks'] })
-      void queryClient.invalidateQueries({ queryKey: ['task', envelope.task_id] })
+      void queryClient.invalidateQueries({ queryKey: ['task', envelope.task_id, envelope.workspace_key] })
+      if (['actor.completed','actor.finished','task.cancelled'].includes(envelope.event.type))
+        void queryClient.invalidateQueries({ queryKey: ['taskStats', envelope.task_id, envelope.workspace_key] })
     })
   }, [queryClient])
 
@@ -47,10 +46,13 @@ export function useTasks() {
 
 export function useTaskDetail(taskId: string | null, workspaceKey?: string) {
   return useQuery({
-    queryKey: ['task', taskId],
+    queryKey: ['task', taskId, workspaceKey],
     queryFn: () => api.getTaskDetail(taskId!, workspaceKey),
     enabled: !!taskId,
-    refetchInterval: 1500
+    refetchInterval: query => {
+      const status = query.state.data?.state.status
+      return !status || status.startsWith('RUNNING_') || status === 'PINGING' || status === 'COUNTDOWN' ? 1500 : 5000
+    }
   })
 }
 
@@ -324,7 +326,7 @@ export function useGitPush() {
 
 export function useRoundEvents(taskId: string | null, runId: string | null, workspaceKey?: string, actor?: string) {
   return useQuery({
-    queryKey: ['roundEvents', taskId, runId, actor],
+    queryKey: ['roundEvents', taskId, runId, actor, workspaceKey],
     queryFn: () => api.getRoundEvents(taskId!, runId!, workspaceKey, actor),
     enabled: !!taskId && !!runId,
     staleTime: Infinity
@@ -338,35 +340,6 @@ export function useTaskStats(taskId: string | null, workspaceKey?: string) {
     enabled: !!taskId,
     staleTime: Infinity
   })
-}
-
-export function useActorStream(taskId: string | null, runId: string | null) {
-  const [lines, setLines] = useState<ActorStreamLine[]>([])
-  const taskIdRef = useRef(taskId)
-  const runIdRef = useRef(runId)
-
-  taskIdRef.current = taskId
-  runIdRef.current = runId
-
-  useEffect(() => {
-    setLines([])
-  }, [runId])
-
-  useEffect(() => {
-    if (!taskId || !runId) return
-    const unsub = api.onTaskEvent((envelope: TaskEventEnvelope) => {
-      if (envelope.task_id !== taskIdRef.current) return
-      if (envelope.event.type !== 'actor.stdout') return
-      if (runIdRef.current && envelope.event.run_id && envelope.event.run_id !== runIdRef.current) return
-      const text = envelope.event.payload?.text as string | undefined
-      if (!text) return
-      const mode = envelope.event.payload?.stream === 'delta' ? 'delta' as const : 'line' as const
-      setLines(prev => appendActorStreamLine(prev, { text, ts: envelope.event.ts, mode }))
-    })
-    return unsub
-  }, [taskId, runId])
-
-  return lines
 }
 
 export function useAcpGlobalAdapters() {

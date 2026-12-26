@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo, memo, type ReactNode } from 'react'
 import { ChevronDown, ChevronUp, Wrench, Terminal, FilePen, FileText, Brain, FileCode2, File, FileJson, FileArchive, FileSpreadsheet, Image as ImageIcon, RotateCw, CheckCircle2 } from 'lucide-react'
 import { AttachmentMeta, TranscriptEntry, RoundEventSummary, RoundEventEntry, TaskStats } from '../../shared/types'
 import { handleLocalFileLinkClick, renderMarkdown } from '../lib/markdown'
@@ -6,11 +6,15 @@ import { formatDuration, formatTimeWithRelativeDate, decodeErrorText, unescapeTe
 import { useLanguage, useT } from '../hooks/useI18n'
 import { useRoundEvents, useTaskStats } from '../hooks/useBuddy'
 import { translate } from '../lib/i18n'
+import { TurnHeader } from './TurnHeader'
+import { TurnTimeline, formatTurnDuration } from './TurnTimeline'
+import { reconcileTimeline } from '../../shared/live-reply'
 
 interface MessageBubbleProps {
   entry: TranscriptEntry
   taskId?: string
   workspaceKey?: string
+  implementer?: string
   onRetryHealthCheck?: () => void
   isRetryingHealthCheck?: boolean
   onViewChanges?: () => void
@@ -207,7 +211,7 @@ function renderHealthCheckText(entry: TranscriptEntry, lang: ReturnType<typeof u
   return null
 }
 
-export function MessageBubble({ entry, taskId, workspaceKey, onRetryHealthCheck, isRetryingHealthCheck, onViewChanges }: MessageBubbleProps) {
+export const MessageBubble = memo(function MessageBubble({ entry, taskId, workspaceKey, implementer, onRetryHealthCheck, isRetryingHealthCheck, onViewChanges }: MessageBubbleProps) {
   const t = useT()
   const lang = useLanguage()
   const isSystem = entry.role === 'system'
@@ -237,7 +241,10 @@ export function MessageBubble({ entry, taskId, workspaceKey, onRetryHealthCheck,
     bodyText = parsed.cleaned
   }
 
-  const html = renderMarkdown(bodyText)
+  const html = useMemo(() => renderMarkdown(bodyText), [bodyText])
+  const [expandedBody, setExpandedBody] = useState(false)
+  const [statsExpanded, setStatsExpanded] = useState(true)
+  const longHuman = isHuman && (bodyText.length > 400 || bodyText.split('\n').length > 6)
   const cls = roleClasses[entry.role] || 'msg-default'
   const metaText = formatMessageMeta(entry, lang)
 
@@ -251,17 +258,8 @@ export function MessageBubble({ entry, taskId, workspaceKey, onRetryHealthCheck,
   const isTaskDone = isRoundNotice && meta.done_reason === 'dual_break_confirmed'
   const taskDoneStats = isTaskDone ? (meta.stats as TaskStats | undefined) : undefined
 
-  return (
-    <div className={`flex mb-3 ${isHuman ? 'justify-end' : 'justify-start'}`}>
-      <div className={`message ${cls} ${noticeClass} ${isHuman ? 'min-w-[66.666667%] max-w-[82%]' : 'w-full'}`}>
-        <div className="message-head">
-          <span className="role">{roleLabel}</span>
-          {metaText && <span>{metaText}</span>}
-        </div>
-        {displayAttachments && displayAttachments.length > 0 && (
-          <AttachmentPreviews attachments={displayAttachments} />
-        )}
-        <div className="message-body">
+  const body = (
+    <div className={`message-body ${longHuman && !expandedBody ? "conversation-clamp" : ""}`}>
           <div className={isTaskDone && onViewChanges ? '[&>div]:inline [&_p]:inline' : ''}>
             <div
               dangerouslySetInnerHTML={{ __html: html }}
@@ -286,6 +284,22 @@ export function MessageBubble({ entry, taskId, workspaceKey, onRetryHealthCheck,
             ) : null}
           </div>
         </div>
+  )
+
+  return (
+    <div className={`flex mb-5 ${isHuman ? 'justify-end' : 'justify-start'}`}>
+      <div className={`message ${cls} ${noticeClass} ${isHuman ? 'conversation-human' : 'w-full'}`}>
+        {!isSystem && !isHuman ? <TurnHeader actor={entry.role} implementer={implementer} round={(meta.round as number | undefined) ?? entry.round} timestamp={metaText} whole={meta.stream_mode === 'block'} /> :
+          <div className="message-head">
+            <span className="role">{roleLabel}</span>
+            {metaText && <span>{metaText}</span>}
+          </div>}
+        {displayAttachments && displayAttachments.length > 0 && (
+          <AttachmentPreviews attachments={displayAttachments} />
+        )}
+        {runId && !isHuman && !isSystem && taskId && workspaceKey ?
+          <RoundEvents taskId={taskId} runId={runId} workspaceKey={workspaceKey} actor={entry.role} elapsedMs={meta.elapsed_ms as number | undefined} finalText={bodyText} fallback={body}/> : body}
+        {longHuman && <button type="button" className="turn-summary" aria-expanded={expandedBody} onClick={() => setExpandedBody(v => !v)}>{t(expandedBody ? 'common.collapse' : 'common.expand')}</button>}
         {isHealthCheckFailed && onRetryHealthCheck && (
           <div className="mt-2">
             <button
@@ -299,20 +313,17 @@ export function MessageBubble({ entry, taskId, workspaceKey, onRetryHealthCheck,
             </button>
           </div>
         )}
-        {runId && !isHuman && !isSystem && taskId && workspaceKey && (
-          <RoundEvents taskId={taskId} runId={runId} workspaceKey={workspaceKey} actor={entry.role} elapsedMs={meta.elapsed_ms as number | undefined} />
-        )}
         {isTaskDone ? (
-          <LiveTaskDoneStats
-            taskId={taskId}
-            workspaceKey={workspaceKey}
-            snapshot={taskDoneStats}
-          />
+          <div>
+            <button type="button" className="turn-summary" aria-expanded={statsExpanded} onClick={() => setStatsExpanded(v => !v)}>{t('turn.stats')} {statsExpanded ? <ChevronUp size={12}/> : <ChevronDown size={12}/>}</button>
+            {/* Retain the persisted snapshot; fetch recomputed usage initially; the user can collapse it. */}
+            {statsExpanded && <LiveTaskDoneStats taskId={taskId} workspaceKey={workspaceKey} snapshot={taskDoneStats} />}
+          </div>
         ) : null}
       </div>
     </div>
   )
-}
+})
 
 function LiveTaskDoneStats({
   taskId,
@@ -328,59 +339,37 @@ function LiveTaskDoneStats({
   return stats ? <TaskDoneStats stats={stats} /> : null
 }
 
-function RoundEvents({ taskId, runId, workspaceKey, actor, elapsedMs }: { taskId: string; runId: string; workspaceKey: string; actor: string; elapsedMs?: number }) {
-  const t = useT()
-  const lang = useLanguage()
-  const [expanded, setExpanded] = useState(false)
-  const { data, isLoading } = useRoundEvents(taskId, runId, workspaceKey, actor)
+function RoundEvents({taskId,runId,workspaceKey,actor,elapsedMs,finalText,fallback}:{
+  taskId:string;runId:string;workspaceKey:string;actor:string;elapsedMs?:number;finalText:string;fallback:ReactNode
+}) {
+  const t=useT()
+  const [expanded,setExpanded]=useState(false)
+  const toggleLabel=elapsedMs!=null?t('turn.worked',{time:formatTurnDuration(elapsedMs,t)}):t('roundEvents.expand')
+  return <div className="round-events-section">
+    <button type="button" className="round-events-toggle" aria-expanded={expanded} onClick={()=>setExpanded(v=>!v)}>
+      {expanded?<ChevronDown size={12}/>:<ChevronUp size={12} className="rotate-90"/>}<span>{toggleLabel}</span>
+    </button>
+    {expanded?<RoundEventsDetails taskId={taskId} runId={runId} workspaceKey={workspaceKey} actor={actor} elapsedMs={elapsedMs} finalText={finalText} fallback={fallback}/>:fallback}
+  </div>
+}
 
-  // No data or empty events + no stats → hide the button entirely
-  if (!data && !isLoading) return null
-  if (data && data.events.length === 0 && data.inputTokens === 0 && data.outputTokens === 0) return null
-
-  const toggleLabel = expanded
-    ? t('common.collapse')
-    : t('roundEvents.expand')
-
-  return (
-    <div className="round-events-section">
-      <button
-        type="button"
-        className="round-events-toggle"
-        onClick={() => setExpanded(prev => !prev)}
-      >
-        <Wrench size={12} />
-        <span>{toggleLabel}</span>
-        {expanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-      </button>
-      {expanded && (
-        <div className="round-events-content">
-          {isLoading ? (
-            <div className="round-events-loading">...</div>
-          ) : !data ? null : (
-            <>
-              <div className="round-events-timeline">
-                {data.events.map((entry, i) => (
-                  <RoundEventItem key={i} entry={entry} lang={lang} />
-                ))}
-              </div>
-              <div className="round-events-stats">
-                {(data.inputTokens > 0 || data.outputTokens > 0) && (
-                  <span>In: {data.inputTokens.toLocaleString()} · Out: {data.outputTokens.toLocaleString()}</span>
-                )}
-                {(elapsedMs != null || data.durationMs != null) && (
-                  <span>{formatDuration(elapsedMs ?? data.durationMs!)}</span>
-                )}
-                {data.model && (
-                  <span className="round-events-model">{data.model}</span>
-                )}
-              </div>
-            </>
-          )}
-        </div>
-      )}
-    </div>
-  )
+function RoundEventsDetails({taskId,runId,workspaceKey,actor,elapsedMs,finalText,fallback}:{
+  taskId:string;runId:string;workspaceKey:string;actor:string;elapsedMs?:number;finalText:string;fallback:ReactNode
+}) {
+  const t=useT()
+  const lang=useLanguage()
+  const {data,isLoading}=useRoundEvents(taskId,runId,workspaceKey,actor)
+  const timeline=useMemo(()=>data?.timeline?reconcileTimeline(data.timeline,finalText):undefined,[data?.timeline,finalText])
+  return <div className="round-timeline-expanded">
+    {isLoading?<>{fallback}<div className="round-events-loading">...</div></>:
+      timeline?<TurnTimeline reply={timeline} showTools complete/>:
+        <>{data?.events.length?<div className="round-events-content"><div className="round-events-timeline">{data.events.map((entry,i)=><RoundEventItem key={i} entry={entry} lang={lang}/>)}</div></div>:<div className="round-events-empty">{t('turn.empty')}</div>}{fallback}</>}
+    {data&&<div className="round-events-stats">
+      {(data.inputTokens>0||data.outputTokens>0)&&<span>In: {data.inputTokens.toLocaleString()} · Out: {data.outputTokens.toLocaleString()}</span>}
+      {(elapsedMs!=null||data.durationMs!=null)&&<span>{formatTurnDuration(elapsedMs??data.durationMs,t)}</span>}
+      {data.model&&<span className="round-events-model">{data.model}</span>}
+    </div>}
+  </div>
 }
 
 function TaskDoneStats({ stats }: { stats: TaskStats }) {

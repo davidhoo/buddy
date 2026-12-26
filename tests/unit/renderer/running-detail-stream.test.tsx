@@ -1,61 +1,38 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import { RunningDetailPanel } from '../../../src/renderer/components/RunningStatusMessage'
-import { appendActorStreamLine, type ActorStreamLine } from '../../../src/renderer/lib/actor-stream'
-import { parseCursorStreamLine } from '../../../src/main/buddy/parsers'
+import { RunningStatusMessage } from '../../../src/renderer/components/RunningStatusMessage'
+import { LiveRun } from '../../../src/main/buddy/live-reply'
+import { BuddyEventBus } from '../../../src/main/buddy/events'
+import type { LiveReply } from '../../../src/shared/live-reply'
 
-vi.mock('../../../src/renderer/hooks/useI18n', () => ({
-  useT: () => (key: string) => key,
-  useLanguage: () => 'zh-CN'
-}))
+const mock=vi.hoisted(()=>({reply:undefined as LiveReply|undefined}))
+vi.mock('../../../src/renderer/hooks/useLiveReply',()=>({useLiveReply:()=>mock.reply}))
+vi.mock('../../../src/renderer/hooks/useI18n',()=>({useT:()=> (key:string)=>key,useLanguage:()=> 'zh-CN'}))
 
-function linesFromCursorEvents(events: unknown[]): ActorStreamLine[] {
-  let lines: ActorStreamLine[] = []
-  for (const event of events) {
-    const parsed = parseCursorStreamLine(JSON.stringify(event))
-    if (!parsed.text) continue
-    lines = appendActorStreamLine(lines, {
-      text: parsed.text,
-      ts: String(lines.length + 1),
-      mode: parsed.streamMode === 'delta' ? 'delta' : 'line'
-    })
-  }
-  return lines
-}
-
-describe('RunningDetailPanel cursor stream display', () => {
-  it('renders repeated Chinese deltas, whitespace, and tool-separated paragraphs as expected', () => {
-    const streamLines = linesFromCursorEvents([
-      { type: 'assistant', timestamp_ms: 1, message: { content: [{ type: 'text', text: '哈' }] } },
-      { type: 'assistant', timestamp_ms: 2, message: { content: [{ type: 'text', text: '哈' }] } },
-      { type: 'assistant', timestamp_ms: 3, message: { content: [{ type: 'text', text: '\n下一行 有空格' }] } },
-      {
-        type: 'tool_call',
-        subtype: 'started',
-        tool_call: { readToolCall: { args: { path: 'src/a.ts' } } }
-      },
-      { type: 'assistant', timestamp_ms: 4, message: { content: [{ type: 'text', text: '后文继续' }] } },
-      { type: 'assistant', message: { content: [{ type: 'text', text: '哈哈\n下一行 有空格后文继续' }] } },
-      { type: 'connection', subtype: 'reconnecting' }
-    ])
-
-    expect(streamLines.map((line) => line.text)).toEqual([
-      '哈哈\n下一行 有空格',
-      '🔧 read src/a.ts (started)',
-      '后文继续',
-      '⏳ reconnecting'
-    ])
-
-    const html = renderToStaticMarkup(
-      <RunningDetailPanel actor="cursor" streamLines={streamLines} />
-    )
-
-    expect(html).toContain('running-detail-line')
-    expect(html).toContain('哈哈\n下一行 有空格')
-    expect(html).toContain('🔧 read src/a.ts (started)')
+describe('Orca-style running reply',()=>{
+  it('keeps repeated Chinese and whitespace in body, with separate tool actions and no duplicate final flush',()=>{
+    const run=new LiveRun(new BuddyEventBus(),'ws','demo','run','cursor',1,new AbortController().signal,true)
+    for(const event of [
+      {type:'assistant',timestamp_ms:1,message:{content:[{type:'text',text:'哈'}]}},
+      {type:'assistant',timestamp_ms:2,message:{content:[{type:'text',text:'哈'}]}},
+      {type:'assistant',timestamp_ms:3,message:{content:[{type:'text',text:'\n下一行 有空格'}]}},
+      {type:'tool_call',subtype:'started',tool_call_id:'t1',tool_call:{readToolCall:{args:{path:'src/a.ts'}}}},
+      {type:'assistant',timestamp_ms:4,message:{content:[{type:'text',text:'后文继续'}]}},
+      {type:'assistant',message:{content:[{type:'text',text:'哈哈\n下一行 有空格后文继续'}]}},
+      {type:'tool_call',subtype:'completed',tool_call_id:'t1',tool_call:{readToolCall:{result:'success'}}},
+      {type:'connection',subtype:'reconnecting'}
+    ])run.line('cursor',JSON.stringify(event))
+    mock.reply=run.current()
+    expect(mock.reply?.text).toBe('哈哈\n下一行 有空格后文继续')
+    expect(mock.reply?.actions[0]).toMatchObject({id:'t1',label:'read',status:'done',target:'src/a.ts',output:'success'})
+    const html=renderToStaticMarkup(<RunningStatusMessage actor="cursor" implementer="cursor" round={1} startedAt="2026-12-26T06:00:00Z" workspace="ws" task="demo" run="run" incomplete={false}/>)
+    expect(html).toContain('stream-body')
+    expect(html).toContain('哈哈')
     expect(html).toContain('后文继续')
-    expect(html).toContain('⏳ reconnecting')
-    // Final flush duplicate must not appear as its own row.
+    expect(html).toContain('src/a.ts')
+    expect(html.indexOf('哈哈')).toBeLessThan(html.indexOf('src/a.ts'))
+    expect(html.indexOf('src/a.ts')).toBeLessThan(html.indexOf('后文继续'))
+    expect(html).not.toContain('running-detail-panel')
     expect(html.match(/哈哈/g)?.length).toBe(1)
   })
 })

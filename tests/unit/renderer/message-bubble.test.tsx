@@ -12,13 +12,14 @@ function transcriptEntry(role: TranscriptEntry['role'], content = 'Short message
 }
 
 describe('MessageBubble layout', () => {
-  it('gives human message cards a minimum width of two thirds', () => {
+  it('uses a content-sized right-aligned human bubble', () => {
     const html = renderToStaticMarkup(
       <MessageBubble entry={transcriptEntry('human')} />
     )
 
     expect(html).toContain('justify-end')
-    expect(html).toContain('min-w-[66.666667%] max-w-[82%]')
+    expect(html).toContain('conversation-human')
+    expect(html).not.toContain('min-w-[66.666667%]')
   })
 
   it('keeps agent message cards full width', () => {
@@ -28,6 +29,7 @@ describe('MessageBubble layout', () => {
 
     expect(html).toContain('justify-start')
     expect(html).toContain('w-full')
+    expect(html).toContain('turn-header')
     expect(html).not.toContain('min-w-[66.666667%]')
   })
 

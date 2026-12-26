@@ -33,6 +33,7 @@ describe('registerBuddyHandlers', () => {
       interruptAndInsert: vi.fn(),
       getEvents: vi.fn(),
       getRoundEvents: vi.fn(),
+      getLiveReply: vi.fn(),
       getTaskStats: vi.fn(),
       updateGlobalSettings: vi.fn(),
       gitStatus: vi.fn(),
@@ -125,6 +126,9 @@ describe('registerBuddyHandlers', () => {
     const ejectServer = handle.mock.calls.find(([channel]) => channel === 'buddy:ejectLibraryServer')![1]
     ejectServer({}, 'server-1')
     expect(service.ejectLibraryServer).toHaveBeenCalledWith('server-1')
-    expect(handle).toHaveBeenCalledTimes(64)
+    const live = handle.mock.calls.find(([channel]) => channel === 'buddy:getLiveReply')![1]
+    live({}, 'workspace', 'task', 'run')
+    expect(service.getLiveReply).toHaveBeenCalledWith('workspace', 'task', 'run')
+    expect(handle).toHaveBeenCalledTimes(65)
   })
 })

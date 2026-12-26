@@ -141,6 +141,18 @@ app.whenReady().then(async () => {
     return result.filePaths[0]
   })
 
+  ipcMain.handle('dialog:selectFiles', async () => {
+    const win = windowManager.getMainWindow()
+    const options: Electron.OpenDialogOptions = { properties: ['openFile', 'multiSelections'] }
+    const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+    if (result.canceled) return []
+    const entries = await Promise.all(result.filePaths.map(async path => {
+      try { const info = await stat(path); return info.isFile() ? { path, size: info.size } : null }
+      catch { return null }
+    }))
+    return entries.filter((entry): entry is { path: string; size: number } => !!entry)
+  })
+
   ipcMain.handle('window:isFullScreen', () => {
     return windowManager.getMainWindow()?.isFullScreen() ?? false
   })

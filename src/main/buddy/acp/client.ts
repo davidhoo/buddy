@@ -186,13 +186,13 @@ export class AcpClient {
           const toolCallId = String(update.toolCallId ?? update.id ?? '')
           const content = update.content
           const status = update.status
-          if (status === 'completed' || status === 'error') {
-            handlers.onToolResult?.(toolCallId, content, status === 'error')
+          if (status === 'completed' || status === 'error' || status === 'failed') {
+            handlers.onToolResult?.(toolCallId, content, status !== 'completed')
           }
         }
 
         // Generic fallback for custom delta format
-        if (data?.delta && typeof data.delta === 'object') {
+        if (!sessionUpdate && data?.delta && typeof data.delta === 'object') {
           const delta = data.delta as Record<string, unknown>
           if (typeof delta.text === 'string') handlers.onContentDelta?.(delta.text)
           if (typeof delta.thinking === 'string') handlers.onThinkingDelta?.(delta.thinking)

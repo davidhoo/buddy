@@ -1,5 +1,5 @@
 import { AGENT_RECIPES } from '../../shared/agents'
-import { spawn, spawnSync } from 'node:child_process'
+import { execFile, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { basename, dirname, resolve } from 'node:path'
 import { existsSync, statSync, chmodSync } from 'node:fs'
@@ -229,6 +229,22 @@ const UNADAPTED_NATIVE_EXECUTABLES = new Set([
   'command-code', 'commandcode', 'atomcode', 'snow', 'jcode', 'devin',
   'mothx', 'penguin', 'omo', 'prime-agent', 'empryo', 'ante'
 ])
+
+const partialSupport = new Map<string, Promise<boolean>>()
+
+export function supportsClaudePartials(command: string, env: Record<string, string>): Promise<boolean> {
+  if (basename(command) !== 'claude') return Promise.resolve(false)
+  const key = JSON.stringify([command, env.PATH])
+  const cached = partialSupport.get(key)
+  if (cached) return cached
+  const check = new Promise<boolean>(resolve => {
+    const child = execFile(command, ['--help'], { env: mergeChildEnv(process.env, env), timeout: 3000 },
+      (err, stdout) => resolve(!err && stdout.includes('--include-partial-messages')))
+    child.stdin?.end()
+  })
+  partialSupport.set(key, check)
+  return check
+}
 
 const opencodeVersionCache = new Map<string, number | null>()
 
@@ -547,6 +563,7 @@ export function commandKindFor(actor: string, command: string | string[]): Launc
   // command string used a wrapper basename we do not recognize — that is
   // exactly what produces "flags provided but not defined: -actor".
   if (executable === '' || executable === 'wecode' || actor === 'agy' || actor === 'dsh') {
+    if (actor === 'codebuddy') return 'native_codebuddy'
     if (actor === 'claude' || actor === 'wecode_claude') return 'native_claude'
     if (actor === 'codex' || actor === 'wecode_codex') return 'native_codex'
     if (actor === 'cursor') return 'native_cursor'

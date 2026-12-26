@@ -1,3 +1,6 @@
+import { LiveRun } from './live-reply'
+import { reconcileTimeline } from '../../shared/live-reply'
+import { redactJsonValue, redactSensitiveText } from './redact'
 import { normalizeTokenUsage } from './token-usage'
 import { acquireAgentUse } from './agents/locks'
 import { access, appendFile, mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
@@ -17,9 +20,9 @@ import type {
   Launcher
 } from '../../shared/types'
 import { defaultLauncherFor } from '../../shared/defaults'
-import { buildLauncherCommand, commandKindFor, isLauncherConfigError, kindNeedsPty, LauncherTimeoutError, parserActorForKind, runLauncher, runLauncherWithPty, type LauncherCommandKind, type LauncherRunResult } from './launchers'
+import { createLineSplitter, supportsClaudePartials, buildLauncherCommand, commandKindFor, isLauncherConfigError, kindNeedsPty, LauncherTimeoutError, parserActorForKind, runLauncher, runLauncherWithPty, type LauncherCommandKind, type LauncherRunResult } from './launchers'
 import { createRunLock, removeRunLock } from './locks'
-import { extractActorOutput, parseActorEvents, parseActorLine, parseBuddyMessage, parseJsonlBuffer, ParsedActorLine } from './parsers'
+import { extractActorOutput, parseActorEvents, parseBuddyMessage, parseJsonlBuffer, ParsedActorLine } from './parsers'
 import { buildActorPrompt, buildPingPrompt, hashText, nextActor as nextActorForSettings, implementerActor as resolveImplementerActor, actorDisplayName } from './prompts'
 import { BuddyStore } from './store'
 import { TaskServiceManager, type ServiceRun } from './task-services'
@@ -195,6 +198,27 @@ export class BuddyRunner {
   private readonly healthControllers = new Map<string, AbortController>()
   private readonly executeLaunchers: boolean
   private readonly events?: BuddyEventBus
+  private readonly streams = new Map<string, LiveRun>()
+  // Last interrupted/failed visible reply per task; not written to transcript or
+  // fed into the next agent's context. Bounded to avoid long-session memory growth.
+  private readonly unfinished = new Map<string, { run: string; reply: NonNullable<ReturnType<LiveRun['current']>> }>()
+
+  getLiveReply(workspace: string, task: string, run: string) {
+    const active = this.streams.get(JSON.stringify([workspace, task, run]))?.current()
+    const previous = this.unfinished.get(JSON.stringify([workspace, task]))
+    return active ?? (previous?.run === run ? previous.reply : undefined)
+  }
+
+  private openStream(workspace: string, task: string, run: string, actor: string, signal: AbortSignal, incremental: boolean) {
+    if (!this.events || signal.aborted) return
+    const key = JSON.stringify([workspace, task, run])
+    this.unfinished.delete(JSON.stringify([workspace, task]))
+    const attempt = (this.streams.get(key)?.current()?.attempt ?? 0) + 1
+    const stream = new LiveRun(this.events, workspace, task, run, actor, attempt, signal, incremental)
+    this.streams.set(key, stream)
+    return stream
+  }
+
   private readonly notifier?: TaskNotifier
   /** In-memory abort handles for live runs; keyed by workspace+task (not runId alone). */
   private readonly runControllers = new Map<string, {
@@ -225,6 +249,8 @@ export class BuddyRunner {
     controller: AbortController
   ): void {
     this.runControllers.set(this.runControllerKey(workspaceKey, taskId), { runId, controller })
+    this.events?.publish({ workspace_key: workspaceKey, task_id: taskId,
+      event: { seq: 0, type: 'run.active', run_id: runId, ts: new Date().toISOString(), payload: {} } })
   }
 
   private clearRunController(workspaceKey: string, taskId: string, runId: string): void {
@@ -369,7 +395,18 @@ export class BuddyRunner {
     try {
       await this.executeActor(taskId, workspaceKey, actor, runId, input.message ?? '', controller.signal)
     } finally {
+      const streamKey = JSON.stringify([workspaceKey, taskId, runId])
+      const partial = this.streams.get(streamKey)?.current()
+      // Successful completion already deleted the stream after transcript append.
+      if (partial?.text) {
+        const key = JSON.stringify([workspaceKey, taskId])
+        this.unfinished.set(key, { run: runId, reply: partial })
+        if (this.unfinished.size > 24) this.unfinished.delete(this.unfinished.keys().next().value!)
+      }
+      this.streams.delete(streamKey)
       this.clearRunController(workspaceKey, taskId, runId)
+      this.events?.publish({ workspace_key: workspaceKey, task_id: taskId,
+        event: { seq: 0, type: 'run.settled', run_id: runId, ts: new Date().toISOString(), payload: {} } })
     }
     return { run_id: runId }
   }
@@ -476,6 +513,7 @@ export class BuddyRunner {
         updated_at: new Date().toISOString()
       }))
       if (!cleaned) throw new Error('Task services could not be cleaned up; task records were preserved')
+      this.unfinished.delete(JSON.stringify([workspaceKey, taskId]))
       await this.store.appendTaskEvent(taskId, workspaceKey, { type: 'task.cancelled', payload: {} })
       this.onTaskTerminal?.(workspaceKey)
     } finally { this.cancelling.delete(key) }
@@ -553,84 +591,24 @@ export class BuddyRunner {
     runId: string,
     outputLines: string[],
     stderrLines: string[],
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    live?: LiveRun
   ): Promise<LauncherRunResult> {
-    const needsPty = kindNeedsPty(command.kind)
-    const parserActor = parserActorForKind(actor, command.kind)
-
-    if (needsPty) {
-      return runLauncherWithPty({
-        command: command.command,
-        args: command.args,
-        cwd,
-        env: { ...env, ...(command.env ?? {}) },
-        timeoutMs,
-        signal,
-        onData: (data) => {
-          for (const line of data.split(/\r?\n/).filter(Boolean)) {
-            outputLines.push(line)
-            if (this.events) {
-              try {
-                const parsed = parseActorLine(parserActor, line)
-                if (parsed.text) {
-                  this.events.publish({
-                    workspace_key: workspaceKey,
-                    task_id: taskId,
-                    event: {
-                      seq: 0,
-                      type: 'actor.stdout',
-                      actor,
-                      ts: new Date().toISOString(),
-                      run_id: runId,
-                      payload: {
-                        text: parsed.text,
-                        stream: parsed.streamMode === 'delta' ? 'delta' : 'line'
-                      }
-                    }
-                  })
-                }
-              } catch { /* ignore parse errors for streaming */ }
-            }
-          }
-        }
-      })
+    const parser = parserActorForKind(actor, command.kind)
+    const onLine = (line: string) => {
+      outputLines.push(line)
+      // Malformed progress must not terminate a process or change the final reply.
+      try { live?.line(parser, line) } catch { /* unsupported event */ }
     }
-
-    return runLauncher({
-      command: command.command,
-      args: command.args,
-      cwd,
-      env: { ...env, ...(command.env ?? {}) },
-      stdinText: command.stdinText,
-      timeoutMs,
-      signal,
-      onStdout: (line) => {
-        outputLines.push(line)
-        if (this.events) {
-          try {
-            const parsed = parseActorLine(parserActor, line)
-            if (parsed.text) {
-              this.events.publish({
-                workspace_key: workspaceKey,
-                task_id: taskId,
-                event: {
-                  seq: 0,
-                  type: 'actor.stdout',
-                  actor,
-                  ts: new Date().toISOString(),
-                  run_id: runId,
-                  payload: {
-                    text: parsed.text,
-                    stream: parsed.streamMode === 'delta' ? 'delta' : 'line'
-                  }
-                }
-              })
-            }
-          } catch { /* ignore parse errors for streaming */ }
-        }
-      },
-      onStderr: (line) => stderrLines.push(line)
-    })
+    const options = { command: command.command, args: command.args, cwd,
+      env: { ...env, ...(command.env ?? {}) }, timeoutMs, signal }
+    if (kindNeedsPty(command.kind)) {
+      const splitter = createLineSplitter(onLine)
+      try { return await runLauncherWithPty({ ...options, onData: splitter.push }) }
+      finally { splitter.flush() }
+    }
+    return runLauncher({ ...options, stdinText: command.stdinText,
+      onStdout: onLine, onStderr: line => stderrLines.push(line) })
   }
 
   private async executePing(
@@ -1174,56 +1152,31 @@ export class BuddyRunner {
         } }) + '\n')
       }
 
+      const live = this.openStream(workspaceKey, taskId, runId, actor, signal, true)
+      const logAction = (data: Record<string, unknown>) => {
+        usageWrites = usageWrites.then(() => appendFile(eventFile, JSON.stringify(redactJsonValue(data)) + '\n')).catch(() => {})
+      }
       const promptResult = await client.prompt(
         { sessionId, prompt },
         {
           onContentDelta: (text) => {
             outputText += text
-            this.events?.publish({
-              workspace_key: workspaceKey,
-              task_id: taskId,
-              event: {
-                seq: 0,
-                type: 'actor.stdout',
-                actor,
-                ts: new Date().toISOString(),
-                run_id: runId,
-                payload: { text, stream: 'delta' }
-              }
-            })
+            live?.delta(text)
           },
           onUsage: (usage) => {
             usageWrites = usageWrites.then(() => persistUsage('acp.usage', usage))
           },
-          onThinkingDelta: (thinking) => {
-            void appendFile(eventFile, JSON.stringify({ type: 'acp.thinking', thinking }) + '\n').catch(() => {})
-            this.events?.publish({
-              workspace_key: workspaceKey,
-              task_id: taskId,
-              event: {
-                seq: 0,
-                type: 'actor.thinking',
-                actor,
-                ts: new Date().toISOString(),
-                run_id: runId,
-                payload: { thinking }
-              }
-            })
+          onThinkingDelta: thinking => {
+            logAction({ type: 'acp.thinking', thinkingLength: thinking.length })
           },
-          onToolCall: (_id, name, input) => {
-            void appendFile(eventFile, JSON.stringify({ type: 'acp.tool_use', toolName: name, toolInput: input }) + '\n').catch(() => {})
-            this.events?.publish({
-              workspace_key: workspaceKey,
-              task_id: taskId,
-              event: {
-                seq: 0,
-                type: 'actor.stdout',
-                actor,
-                ts: new Date().toISOString(),
-                run_id: runId,
-                payload: { text: `🔧 ${name}\n`, stream: 'line' }
-              }
-            })
+          onToolCall: (id, name, input) => {
+            logAction({ type: 'acp.tool_use', id, toolName: name, toolInput: input })
+            live?.tool(name,'running',id,input,undefined)
+          },
+          onToolResult: (id, result, isError) => {
+            const preview = typeof result === 'string' ? result : JSON.stringify(result) ?? ''
+            logAction({ type: 'acp.tool_result', id, isError, toolResultPreview: redactSensitiveText(preview).slice(0, 200) })
+            live?.tool('Tool',isError?'error':'done',id,undefined,result)
           },
           onBreak: (reason) => {
             breakReason = reason || 'Task completed'
@@ -1375,10 +1328,17 @@ export class BuddyRunner {
       })
       serviceRun = await this.services.openRun(taskId, workspaceKey, runId, launcher.env)
       const startedAtMs = Date.now()
+      if (command.kind === 'native_claude' && !command.args.includes('--include-partial-messages')
+        && await supportsClaudePartials(command.command, launcher.env)) {
+        command.args.push('--include-partial-messages')
+      }
+      const incremental = command.args.includes('--include-partial-messages') ||
+        command.kind === 'native_cursor' || command.kind === 'native_agy'
+      const live = this.openStream(workspaceKey, taskId, runId, actor, signal, incremental)
       const result = await this.runActorCommand(
         command, cwd, { ...launcher.env, ...serviceRun.env }, launcher.timeout_seconds * 1000,
         actor, workspaceKey, taskId, runId,
-        outputLines, stderrLines, signal
+        outputLines, stderrLines, signal, live
       )
       serviceRun.close()
       const elapsedMs = Date.now() - startedAtMs
@@ -1639,12 +1599,21 @@ export class BuddyRunner {
     const hasQueuedInstructions = (currentState.instruction_queue?.length ?? 0) > 0
     const cleaned = !breakConfirmed || hasQueuedInstructions || await this.cleanupServices(taskId, workspaceKey)
 
+    const liveReply = this.streams.get(JSON.stringify([workspaceKey, taskId, runId]))?.current()
+    if(liveReply?.segments?.length){
+      // Persist only bounded, already-redacted detail. This sidecar is read on
+      // expansion; the regular transcript and next actor context stay unchanged.
+      const artifact=join(this.store.taskDirectory(taskId,workspaceKey),'artifacts',runId+'-timeline.json')
+      await writeFile(artifact,JSON.stringify(reconcileTimeline(liveReply,transcriptContent)),{mode:0o600}).catch(()=>{})
+    }
     await this.store.appendTranscript(taskId, workspaceKey, normalizeActorRole(actor), transcriptContent, {
+      stream_mode: liveReply?.receivedDelta ? 'incremental' : 'block',
       round,
       run_id: runId,
       elapsed_ms: elapsedMs,
       buddy_type: buddyType
     })
+    this.streams.delete(JSON.stringify([workspaceKey, taskId, runId]))
     await this.store.appendTaskEvent(taskId, workspaceKey, {
       type: 'actor.completed',
       actor,

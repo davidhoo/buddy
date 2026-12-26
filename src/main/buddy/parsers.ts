@@ -411,6 +411,7 @@ function agySessionIdFromEvent(event: Record<string, unknown>): string | undefin
 
 function agyToolArgsDetail(args: Record<string, unknown>): string | undefined {
   const path = textValue(args.AbsolutePath)
+    ?? textValue(args.Path)
     ?? textValue(args.DirectoryPath)
     ?? textValue(args.SearchDirectory)
     ?? textValue(args.SearchPath)

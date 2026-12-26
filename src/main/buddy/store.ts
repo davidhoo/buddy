@@ -28,6 +28,7 @@ import type {
   TranscriptEntry
 } from '../../shared/types'
 import { normalizeGlobalSettings, normalizeLauncher, normalizeLaunchers } from '../../shared/defaults'
+import { AGENT_RECIPES } from '../../shared/agents'
 import { validateTaskId } from '../../shared/task-id'
 import { canonicalRepoRoot, createBuddyPaths, taskDir, workspaceKeyForRepo } from './paths'
 import { normalizeTokenUsage } from './token-usage'
@@ -35,6 +36,10 @@ import { redactJsonValue } from './redact'
 import { detectModelFromConfig } from './model-detect'
 import { readKimiSessionInsight, readOpencodeSessionModel } from './session-insight'
 import { parseJsonlBuffer } from './parsers'
+import { LiveRun } from './live-reply'
+import { BuddyEventBus } from './events'
+import type { LiveReply } from '../../shared/live-reply'
+import { commandKindFor, parserActorForKind } from './launchers'
 import { parseEventLine, parseGlobalSettings, parseTaskSettings, parseTaskState } from './schemas'
 
 interface TaskMeta {
@@ -42,17 +47,10 @@ interface TaskMeta {
   context_text?: string
 }
 
+// Preserve the existing initial-state contract for legacy Python consumers.
 const ACTORS = [
-  'claude',
-  'codex',
-  'cursor',
-  'agy',
-  'opencode',
-  'kimi',
-  'dsh',
-  'wecode_claude',
-  'wecode_codex',
-  'wecode_opencode'
+  'claude', 'codex', 'cursor', 'agy', 'opencode', 'kimi', 'dsh',
+  'wecode_claude', 'wecode_codex', 'wecode_opencode'
 ] as const
 
 export class BuddyStore {
@@ -365,11 +363,23 @@ export class BuddyStore {
     return join(this.taskDirectory(taskId, workspaceKey), 'transcript.jsonl')
   }
 
-  async getRoundEvents(taskId: string, runId: string, workspaceKey: string, actor?: string, command?: string): Promise<RoundEventSummary | null> {
+  async getRoundEvents(taskId: string, runId: string, workspaceKey: string, actor?: string, command?: string, includeTimeline = true): Promise<RoundEventSummary | null> {
     const dir = this.taskDirectory(taskId, workspaceKey)
     const eventsPath = join(dir, 'artifacts', `${runId}-events.jsonl`)
     const raw = await readOptionalText(eventsPath)
-    if (!raw.trim()) return null
+    let timeline: LiveReply | undefined
+    if(includeTimeline){
+      try {
+        const stored=await readOptionalText(join(dir,'artifacts',runId+'-timeline.json'))
+        const candidate=stored&&stored.length<2*1024*1024?JSON.parse(stored):undefined
+        if(candidate&&Array.isArray(candidate.segments)&&Array.isArray(candidate.actions)&&typeof candidate.text==='string') timeline=candidate
+      } catch { /* legacy/malformed sidecar falls back to raw events */ }
+    }
+    if (!raw.trim()&&!timeline) return null
+    // Reconstruct older recordings only when the user expands this turn.
+    const parser=actor?parserActorForKind(actor,commandKindFor(actor,command??'')):'codex'
+    const replay=includeTimeline&&!timeline&&raw.length<16*1024*1024?
+      new LiveRun(new BuddyEventBus(),workspaceKey,taskId,runId,actor??'agent',1,new AbortController().signal,false,()=>undefined):undefined
 
     const events: RoundEventEntry[] = []
     let inputTokens = 0
@@ -383,6 +393,7 @@ export class BuddyStore {
     let lastTs: number | undefined
 
     for (const event of parseJsonlBuffer(raw)) {
+      if(replay)try{replay.line(parser,JSON.stringify(event))}catch{}
       const usageSources = [event.usage, objectValue(event.response)?.usage,
         objectValue(event.result)?.usage, objectValue(event.step_update)?.usage,
         event.type === 'step_finish' ? objectValue(event.part)?.tokens : undefined]
@@ -624,8 +635,10 @@ export class BuddyStore {
 
       // Generic: item.text
       if (event.item && typeof event.item === 'object' && !Array.isArray(event.item)) {
-        const itemText = (event.item as Record<string, unknown>).text as string | undefined
-        if (itemText) events.push({ type: 'text', text: itemText })
+        const item = event.item as Record<string, unknown>
+        const itemText = typeof item.text === 'string' ? item.text : undefined
+        if (itemText && (item.type === 'agent_message' || item.type === 'message' || item.type == null)) events.push({ type: 'text', text: itemText })
+        else if (itemText && item.type === 'reasoning') events.push({ type: 'thinking', thinkingLength: itemText.length })
       }
 
       // ACP format
@@ -676,7 +689,8 @@ export class BuddyStore {
       }
     }
 
-    return { runId, events, tokenAvailability, inputTokens, outputTokens, cacheReadTokens, durationMs, costUsd, model }
+    if (!timeline && replay?.current()?.segments?.length) timeline=replay.current()
+    return { runId, events, tokenAvailability, inputTokens, outputTokens, cacheReadTokens, durationMs, costUsd, model, ...(timeline?{timeline}:{}) }
   }
 
   /** Session id an actor used for this task, from persisted task state. */
@@ -712,9 +726,8 @@ export class BuddyStore {
     // Collect run_ids grouped by actor, and track elapsed_ms per run
     const actorRuns = new Map<string, { runId: string; elapsedMs: number; endTs: number | undefined }[]>()
 
-    const ACTOR_ROLES = new Set(['claude', 'codex', 'cursor', 'agy', 'opencode', 'kimi', 'dsh'])
     for (const entry of transcript) {
-      if (!ACTOR_ROLES.has(entry.role)) continue
+      if (entry.role === 'human' || entry.role === 'system') continue
       const meta = entry.meta as Record<string, unknown> | undefined
       const runId = meta?.run_id as string | undefined
       if (!runId) continue
@@ -742,7 +755,7 @@ export class BuddyStore {
       const tokenAvailability = { input: true, output: true, cache: true }
       for (const run of runs) {
         durationMs += run.elapsedMs
-        const summary = await this.getRoundEvents(taskId, run.runId, workspaceKey, actor)
+        const summary = await this.getRoundEvents(taskId, run.runId, workspaceKey, actor, undefined, false)
         for (const key of ['input', 'output', 'cache'] as const) {
           tokenAvailability[key] &&= summary?.tokenAvailability?.[key] ?? false
         }
@@ -946,32 +959,20 @@ export class BuddyStore {
   }
 }
 
-const TRANSCRIPT_ROLES = new Set<TranscriptEntry['role']>([
-  'human',
-  'claude',
-  'codex',
-  'cursor',
-  'agy',
-  'opencode',
-  'kimi',
-  'dsh',
-  'wecode_claude',
-  'wecode_codex',
-  'wecode_opencode',
-  'system'
-])
+const TRANSCRIPT_ROLES = new Set<string>(['human', 'system', ...AGENT_RECIPES.map(recipe => recipe.id)])
 
 function transcriptEntryFromJson(value: unknown): TranscriptEntry[] {
   const row = objectValue(value)
   if (!row) return []
-  const role = normalizeTranscriptRole(row.role)
+  const meta = objectValue(row.meta) ?? {}
+  const role = normalizeTranscriptRole(row.role, meta)
   const content = textValue(row.content)
   if (!role || !content) return []
   const entry: TranscriptEntry & { seq?: number } = {
     role,
     content,
     ts: textValue(row.ts) ?? '',
-    meta: objectValue(row.meta) ?? {}
+    meta
   }
   const seq = numberValue(row.seq)
   if (seq != null) entry.seq = seq
@@ -984,12 +985,13 @@ function objectValue(value: unknown): Record<string, unknown> | undefined {
     : undefined
 }
 
-function normalizeTranscriptRole(value: unknown): TranscriptEntry['role'] | null {
+function normalizeTranscriptRole(value: unknown, meta: Record<string, unknown>): TranscriptEntry['role'] | null {
   if (typeof value !== 'string') return null
   const role = value.trim().toLowerCase()
-  return TRANSCRIPT_ROLES.has(role as TranscriptEntry['role'])
-    ? role as TranscriptEntry['role']
-    : null
+  // Agent identity is an extensible string. Preserve historical runs even if an
+  // actor is no longer registered; a run ID distinguishes them from malformed rows.
+  const recordedAgent = /^[a-z][a-z0-9_-]{0,127}$/.test(role) && typeof meta.run_id === 'string' && meta.run_id.length > 0
+  return TRANSCRIPT_ROLES.has(role) || recordedAgent ? role : null
 }
 
 function textValue(value: unknown): string | undefined {

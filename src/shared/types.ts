@@ -375,6 +375,7 @@ export interface TokenAvailability {
 }
 
 export interface RoundEventSummary {
+  timeline?: import('./live-reply').LiveReply
   tokenAvailability?: TokenAvailability
   runId: string
   events: RoundEventEntry[]

@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
-import { ArrowUp, ChevronDown, Square, X, Image as ImageIcon } from 'lucide-react'
+import { ArrowUp, ChevronDown, Square, X, Paperclip, Image as ImageIcon } from 'lucide-react'
 import { AcpModelInfo, Attachment, TaskSettings, TaskState } from '../../shared/types'
 import { taskActors, actorOptionLabel, modelOptionLabel, Actor } from '../lib/format'
 import { useT, useSendShortcut } from '../hooks/useI18n'
@@ -37,6 +37,12 @@ export function Composer({ onSend, onStart, onInterrupt, onEnqueueInstruction, i
   const { impl, participants } = taskActors(settings)
   const [nextActor, setNextActor] = useState<Actor>(impl)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const contextKey = JSON.stringify([workspaceKey, taskId])
+  const currentContext = useRef(contextKey)
+  const currentAttachments = useRef(attachments)
+  currentContext.current = contextKey
+  currentAttachments.current = attachments
+  const [choosingFiles, setChoosingFiles] = useState(false)
   const prevStateNextRef = useRef<string | undefined>()
   const selectedModelByActorRef = useRef<Record<string, string>>({})
   // Cross-actor stale-while-revalidate: switching handoff must not flash loading
@@ -280,6 +286,28 @@ export function Composer({ onSend, onStart, onInterrupt, onEnqueueInstruction, i
     }
   }, [attachments, onAttachmentsChange])
 
+  const chooseFiles = async () => {
+    if (choosingFiles || !window.api?.selectFiles) return
+    setChoosingFiles(true)
+    try {
+      const selected = await window.api.selectFiles()
+      if (currentContext.current !== contextKey) return
+      const added: Attachment[] = []
+      for (const entry of selected) {
+        if (currentAttachments.current.some(a => a.filePath === entry.path) || added.some(a => a.filePath === entry.path)) continue
+        const name = entry.path.split(/[\\/]/).pop() ?? entry.path
+        const mimeType = mimeTypeForExt(name)
+        const isImage = mimeType.startsWith('image/')
+        let previewUrl: string | undefined
+        if (isImage) {
+          try { previewUrl = await window.api.readFileAsDataURL(entry.path, mimeType) } catch {}
+        }
+        added.push({ id: generateAttachmentId(), name, category: isImage ? 'image' : 'file', mimeType, size: entry.size, filePath: entry.path, previewUrl })
+      }
+      if (currentContext.current === contextKey && added.length) onAttachmentsChange([...currentAttachments.current, ...added])
+    } catch (error) { console.warn('Attachment selection failed', error) } finally { setChoosingFiles(false) }
+  }
+
   const handleSend = () => {
     const hasContent = draft.trim() || attachments.length > 0
     if (!hasContent) return
@@ -337,8 +365,8 @@ export function Composer({ onSend, onStart, onInterrupt, onEnqueueInstruction, i
   const primaryDisabled = showStop ? false : showStart ? false : !hasDraft
 
   const placeholder = isRunning
-    ? t('composer.placeholder.running')
-    : t('composer.placeholder.idle')
+    ? t('turn.running')
+    : t('turn.follow')
   const sendHint = isRunning && hasDraft
     ? t('composer.hint.enqueue')
     : shortcut === 'enter' ? t('composer.hint.enter') : shortcut === 'shift-enter' ? t('composer.hint.shiftEnter') : t('composer.hint.cmdEnter')
@@ -426,39 +454,28 @@ export function Composer({ onSend, onStart, onInterrupt, onEnqueueInstruction, i
           rows={2}
         />
 
-        <div className="flex items-center justify-between mt-2">
-          <div className="flex items-center gap-1 text-xs text-fg-muted select-none">
-            {isRunning && !hasDraft ? (
-              t('composer.hint.running')
-            ) : (
-              sendHint
-            )}
+        <div className="composer-toolbar flex items-center justify-between mt-2">
+          <div className="composer-left flex items-center gap-2 text-xs text-fg-muted min-w-0">
+            <button type="button" aria-label={t('turn.attach')} title={t('turn.attach')} disabled={choosingFiles} onClick={() => { void chooseFiles() }} className="p-2 rounded-lg hover:bg-bg-subtle text-fg-muted hover:text-fg-primary"><Paperclip size={17}/></button>
+            <span className="composer-hint truncate">{isRunning && !hasDraft ? t('composer.hint.running') : sendHint}</span>
           </div>
 
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-fg-secondary select-none">
-              {t('composer.nextHandoff')}
-            </span>
-
-            <div className="relative">
-              <select
-                aria-label={t('composer.nextHandoff')}
-                value={nextActor}
-                onChange={(e) => setNextActor(e.target.value as Actor)}
-                className="appearance-none bg-transparent text-sm font-medium pr-5 pl-1 py-1 outline-none cursor-pointer hover:text-accent"
-              >
-                {participants.map(a => (
-                  <option key={a} value={a}>{actorOptionLabel(a, t)}</option>
-                ))}
-              </select>
-              <ChevronDown
-                size={10}
-                strokeWidth={2}
-                className="absolute right-0 top-1/2 -translate-y-1/2 pointer-events-none text-fg-muted"
-              />
-            </div>
-
-            <div className="relative max-w-[160px]">
+          <div className="composer-controls flex items-center gap-2">
+            {!isRunning && <>
+              <span className="composer-handoff-label text-xs text-fg-secondary select-none">{t('composer.nextHandoff')}</span>
+              <div className="relative min-w-0">
+                <select
+                  aria-label={t('composer.nextHandoff')}
+                  value={nextActor}
+                  onChange={(e) => setNextActor(e.target.value as Actor)}
+                  className="appearance-none bg-transparent text-sm font-medium pr-5 pl-1 py-1 outline-none cursor-pointer hover:text-accent max-w-full"
+                >
+                  {participants.map(a => <option key={a} value={a}>{actorOptionLabel(a, t)}</option>)}
+                </select>
+                <ChevronDown size={10} strokeWidth={2} className="absolute right-0 top-1/2 -translate-y-1/2 pointer-events-none text-fg-muted"/>
+              </div>
+            </>}
+            {!isRunning && <div className="composer-model relative max-w-[160px] min-w-0">
               <select
                 aria-label={t('modal.create.model')}
                 value={
@@ -495,13 +512,15 @@ export function Composer({ onSend, onStart, onInterrupt, onEnqueueInstruction, i
                 strokeWidth={2}
                 className="absolute right-0 top-1/2 -translate-y-1/2 pointer-events-none text-fg-muted"
               />
-            </div>
+            </div>}
 
             <button
+              type="button"
+              aria-label={showStop ? t('composer.button.interrupt') : showEnqueue ? t('composer.button.enqueue') : showStart ? t('composer.button.start') : t('composer.button.send')}
               onClick={handlePrimary}
               disabled={primaryDisabled}
               title={showStop ? t('composer.button.interrupt') : showEnqueue ? t('composer.button.enqueue') : showStart ? t('composer.button.start') : t('composer.button.send')}
-              className={`w-9 h-9 flex items-center justify-center rounded-full transition-colors disabled:opacity-30 disabled:cursor-not-allowed ${
+              className={`shrink-0 ${showEnqueue ? 'px-3 gap-1.5' : 'w-9'} h-9 flex items-center justify-center rounded-full transition-colors disabled:opacity-30 disabled:cursor-not-allowed ${
                 showStop
                   ? 'bg-danger hover:bg-danger-hover text-fg-inverse'
                   : 'bg-accent-primary text-fg-inverse hover:bg-accent-primary-hover'
@@ -510,7 +529,7 @@ export function Composer({ onSend, onStart, onInterrupt, onEnqueueInstruction, i
               {showStop ? (
                 <Square size={14} fill="currentColor" stroke="none" />
               ) : (
-                <ArrowUp size={16} strokeWidth={2.5} />
+                <><ArrowUp size={16} strokeWidth={2.5} />{showEnqueue && <span className="text-xs whitespace-nowrap">{t('composer.button.enqueue')}</span>}</>
               )}
             </button>
           </div>

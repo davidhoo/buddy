@@ -54,6 +54,8 @@ export const api = {
     buddy().interruptAndInsert(taskId, workspaceKey, queueItemId),
   getEvents: (taskId: string, since: number, workspaceKey?: string) =>
     buddy().getEvents(taskId, since, workspaceKey),
+  getLiveReply: (workspace: string, task: string, run: string) =>
+    buddy().getLiveReply?.(workspace, task, run),
   getRoundEvents: (taskId: string, runId: string, workspaceKey?: string, actor?: string) =>
     buddy().getRoundEvents(taskId, runId, workspaceKey, actor) as Promise<RoundEventSummary | null>,
   getTaskStats: (taskId: string, workspaceKey?: string) =>

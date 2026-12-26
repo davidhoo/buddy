@@ -114,6 +114,8 @@ export function createBuddyPreloadApi(ipc: IpcLike) {
       ipc.invoke('buddy:interruptAndInsert', taskId, workspaceKey, queueItemId) as Promise<void>,
     getEvents: (taskId: string, since: number, workspaceKey?: string): Promise<{ events: Event[] }> =>
       ipc.invoke('buddy:getEvents', taskId, since, workspaceKey) as Promise<{ events: Event[] }>,
+    getLiveReply: (workspace: string, task: string, run: string) =>
+      ipc.invoke('buddy:getLiveReply', workspace, task, run) as Promise<import('../shared/live-reply').LiveReply | undefined>,
     getRoundEvents: (taskId: string, runId: string, workspaceKey?: string, actor?: string): Promise<RoundEventSummary | null> =>
       ipc.invoke('buddy:getRoundEvents', taskId, runId, workspaceKey, actor) as Promise<RoundEventSummary | null>,
     getTaskStats: (taskId: string, workspaceKey?: string): Promise<TaskStats | null> =>

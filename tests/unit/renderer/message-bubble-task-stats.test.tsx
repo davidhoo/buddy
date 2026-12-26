@@ -1,5 +1,7 @@
+// @vitest-environment jsdom
+import { render, fireEvent, screen, cleanup } from '@testing-library/react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi, afterEach, beforeEach } from 'vitest'
 import type { TaskStats, TranscriptEntry } from '../../../src/shared/types'
 
 const mocks = vi.hoisted(() => ({
@@ -32,6 +34,9 @@ function stats(inputTokens: number): TaskStats {
   }
 }
 
+beforeEach(() => mocks.useTaskStats.mockClear())
+afterEach(cleanup)
+
 describe('MessageBubble completed task stats', () => {
   it('uses recomputed task stats instead of the persisted completion snapshot', () => {
     mocks.useTaskStats.mockReturnValue({ data: stats(72_425) })
@@ -46,7 +51,7 @@ describe('MessageBubble completed task stats', () => {
       }
     }
 
-    const html = renderToStaticMarkup(
+    render(
       <MessageBubble
         entry={entry}
         taskId="demo"
@@ -55,8 +60,8 @@ describe('MessageBubble completed task stats', () => {
     )
 
     expect(mocks.useTaskStats).toHaveBeenCalledWith('demo', 'workspace-a')
-    expect(html).toContain('72,425')
-    expect(html).toContain('1,108,736')
+    expect(screen.getAllByText('72,425').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('1,108,736').length).toBeGreaterThan(0)
   })
 
   it('falls back to the persisted snapshot when recomputation has no data', () => {
@@ -72,9 +77,14 @@ describe('MessageBubble completed task stats', () => {
       }
     }
 
-    const html = renderToStaticMarkup(<MessageBubble entry={entry} />)
-
-    expect(html).toContain('123')
+    render(<MessageBubble entry={entry} />)
+    expect(screen.getAllByText('123').length).toBeGreaterThan(0)
+    const button = screen.getByRole('button', {name: /Usage|用量统计|用量統計/})
+    expect(button.getAttribute('aria-expanded')).toBe('true')
+    fireEvent.click(button)
+    expect(screen.queryAllByText('123')).toHaveLength(0)
+    fireEvent.click(button)
+    expect(screen.getAllByText('123').length).toBeGreaterThan(0)
   })
 
   it('shows the changed-files link on a completed task when onViewChanges is provided', () => {

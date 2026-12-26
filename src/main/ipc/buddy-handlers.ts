@@ -46,6 +46,7 @@ export interface BuddyHandlerService {
   clearInstructionQueue(taskId: string, workspaceKey: string): Promise<void>
   interruptAndInsert(taskId: string, workspaceKey: string, queueItemId: string): Promise<void>
   getEvents(taskId: string, since: number, workspaceKey?: string): Promise<unknown>
+  getLiveReply?(workspace: string, task: string, run: string): import('../../shared/live-reply').LiveReply | undefined
   getRoundEvents(taskId: string, runId: string, workspaceKey?: string, actor?: string): Promise<RoundEventSummary | null>
   getTaskStats(taskId: string, workspaceKey?: string): Promise<TaskStats | null>
   updateGlobalSettings(settings: GlobalSettings): Promise<unknown>
@@ -149,6 +150,9 @@ export function registerBuddyHandlers(ipcMain: IpcHandle, service: BuddyHandlerS
   )
   ipcMain.handle('buddy:getEvents', (_event, taskId: string, since: number, workspaceKey?: string) =>
     service.getEvents(taskId, since, workspaceKey)
+  )
+  ipcMain.handle('buddy:getLiveReply', (_event, workspace: string, task: string, run: string) =>
+    service.getLiveReply?.(workspace, task, run)
   )
   ipcMain.handle('buddy:getRoundEvents', (_event, taskId: string, runId: string, workspaceKey?: string, actor?: string) =>
     service.getRoundEvents(taskId, runId, workspaceKey, actor)

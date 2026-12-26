@@ -4,6 +4,7 @@ import { createBuddyPreloadApi } from './buddy-api'
 const api = {
   selectDirectory: (defaultPath?: string): Promise<string | null> =>
     ipcRenderer.invoke('dialog:selectDirectory', defaultPath),
+  selectFiles: (): Promise<Array<{ path: string; size: number }>> => ipcRenderer.invoke('dialog:selectFiles'),
   openInFinder: (path: string): Promise<void> =>
     ipcRenderer.invoke('shell:openInFinder', path),
   // Opens a file with its OS default application (a directory opens in Finder).

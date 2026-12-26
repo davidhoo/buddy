@@ -1,198 +1,74 @@
 // @vitest-environment jsdom
-
 import '@testing-library/jest-dom/vitest'
-import { readFileSync, mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import React from 'react'
-import { RunningDetailPanel } from '../../../src/renderer/components/RunningStatusMessage'
-import { useActorStream } from '../../../src/renderer/hooks/useBuddy'
-import { parseCursorStreamLine } from '../../../src/main/buddy/parsers'
+import type { LivePatch, LiveReply } from '../../../src/shared/live-reply'
 import type { TaskEventEnvelope } from '../../../src/shared/types'
+import { RunningStatusMessage } from '../../../src/renderer/components/RunningStatusMessage'
 
-const listeners = new Set<(envelope: TaskEventEnvelope) => void>()
-
-vi.mock('../../../src/renderer/lib/api', () => ({
-  api: {
-    onTaskEvent: (callback: (envelope: TaskEventEnvelope) => void) => {
-      listeners.add(callback)
-      return () => {
-        listeners.delete(callback)
-      }
-    }
+const listeners=new Set<(envelope:TaskEventEnvelope)=>void>()
+const mocks=vi.hoisted(()=>({snapshot:vi.fn()}))
+vi.mock('../../../src/renderer/lib/api',()=>({api:{
+  getLiveReply:(...args:unknown[])=>mocks.snapshot(...args),
+  onTaskEvent:(callback:(envelope:TaskEventEnvelope)=>void)=>{
+    listeners.add(callback);return()=>listeners.delete(callback)
   }
-}))
+}}))
+vi.mock('../../../src/renderer/hooks/useI18n',()=>({useT:()=> (key:string)=>key,useLanguage:()=> 'zh-CN'}))
 
-vi.mock('../../../src/renderer/hooks/useI18n', () => ({
-  useT: () => (key: string) => key,
-  useLanguage: () => 'zh-CN'
-}))
-
-function emitStdout(text: string, stream: 'delta' | 'line', ts = '2026-09-08T06:00:00.000Z') {
-  const envelope: TaskEventEnvelope = {
-    workspace_key: 'ws',
-    task_id: 'demo',
-    event: {
-      seq: 0,
-      type: 'actor.stdout',
-      actor: 'cursor',
-      ts,
-      run_id: 'run-1',
-      payload: { text, stream }
-    }
-  }
-  for (const listener of listeners) listener(envelope)
+function emit(patch:LivePatch, workspace='ws', run='run-1'){
+  const envelope:TaskEventEnvelope={workspace_key:workspace,task_id:'demo',event:{seq:patch.seq,type:'actor.stdout',actor:'cursor',ts:new Date().toISOString(),run_id:run,payload:{patch}}}
+  listeners.forEach(listener=>listener(envelope))
+}
+function bodyText(el:HTMLElement){return Array.from(el.querySelectorAll('[data-stream-text]')).map(n=>n.textContent).join('')}
+function Harness({workspace='ws',run='run-1'}:{workspace?:string;run?:string}){
+  return <RunningStatusMessage actor="cursor" implementer="cursor" round={1} startedAt="2026-12-26T06:00:00Z" workspace={workspace} task="demo" run={run} incomplete={false}/>
 }
 
-function StreamHarness() {
-  const lines = useActorStream('demo', 'run-1')
-  return (
-    <div data-testid="stream-harness">
-      <RunningDetailPanel actor="cursor" streamLines={lines} />
-    </div>
-  )
-}
-
-function projectRunningDetailCss(): string {
-  const globalsPath = join(process.cwd(), 'src/renderer/styles/globals.css')
-  const raw = readFileSync(globalsPath, 'utf8')
-  const withoutTailwind = raw
-    .split('\n')
-    .filter((line) => !line.startsWith('@tailwind'))
-    .join('\n')
-  // Theme tokens used by running-detail-* rules (from default theme derivation).
-  const tokens = `
-:root {
-  --bg: #f7f5f0;
-  --bg-elevated: #ffffff;
-  --bg-subtle: #f0eee8;
-  --fg: #1f1f1f;
-  --fg-secondary: #4a4a4a;
-  --fg-muted: #8a8a8a;
-  --border: #d7d2c8;
-  --actor-cursor: #4f8f5f;
-}
-`
-  return `${tokens}\n${withoutTailwind}`
-}
-
-function installProjectCss() {
-  const style = document.createElement('style')
-  style.setAttribute('data-testid', 'project-css')
-  style.textContent = projectRunningDetailCss()
-  document.head.appendChild(style)
-}
-
-function mockAutoScroll(el: HTMLElement): () => number {
-  let scrollTop = 0
-  Object.defineProperty(el, 'clientHeight', { configurable: true, get: () => 80 })
-  Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => 900 })
-  Object.defineProperty(el, 'scrollTop', {
-    configurable: true,
-    get: () => scrollTop,
-    set: (value: number) => {
-      scrollTop = value
-    }
+describe('live patches and snapshot recovery',()=>{
+  beforeEach(()=>{
+    listeners.clear();mocks.snapshot.mockReset();mocks.snapshot.mockResolvedValue(undefined)
+    vi.stubGlobal('requestAnimationFrame',(cb:FrameRequestCallback)=>setTimeout(()=>cb(performance.now()),0))
+    vi.stubGlobal('cancelAnimationFrame',(id:number)=>clearTimeout(id))
   })
-  return () => scrollTop
-}
-
-describe('useActorStream + RunningDetailPanel live path', () => {
-  beforeEach(() => {
-    listeners.clear()
-    document.head.innerHTML = ''
-    document.body.innerHTML = ''
-    installProjectCss()
+  afterEach(()=>{cleanup();listeners.clear();vi.unstubAllGlobals()})
+  it('renders real deltas and tools independently; ignores other workspace/run and stale attempts',async()=>{
+    const {container}=render(<Harness/>)
+    await act(async()=>{
+      emit({attempt:1,seq:1,change:{kind:'start',incremental:true}})
+      emit({attempt:1,seq:2,change:{kind:'append',text:'哈'}})
+      emit({attempt:1,seq:3,change:{kind:'append',text:'哈\n下一行 有空格'}})
+      emit({attempt:1,seq:4,change:{kind:'action',action:{id:'t1',label:'read file',status:'running',input:'file.ts'}}})
+      emit({attempt:1,seq:5,change:{kind:'append',text:'后文继续'}})
+      emit({attempt:1,seq:6,change:{kind:'append',text:'foreign'}},'other')
+      emit({attempt:1,seq:6,change:{kind:'append',text:'wrong run'}},'ws','other')
+    })
+    await waitFor(()=>expect(bodyText(container).replace(/\n/g,'')).toBe('哈哈下一行 有空格后文继续'))
+    expect(container.querySelector('[data-stream-text] br')).not.toBeNull()
+    fireEvent.click(container.querySelector('.turn-tool-row')!)
+    expect(screen.getAllByText('read file').length).toBeGreaterThan(0)
+    expect(screen.getByText('file.ts')).toBeInTheDocument()
+    expect(bodyText(container)).not.toContain('file.ts')
+    await act(async()=>{
+      emit({attempt:2,seq:1,change:{kind:'start',incremental:true}})
+      emit({attempt:1,seq:7,change:{kind:'append',text:'old attempt'}})
+      emit({attempt:2,seq:2,change:{kind:'append',text:'new attempt'}})
+      emit({attempt:2,seq:2,change:{kind:'append',text:'duplicate'}})
+    })
+    await waitFor(()=>expect(bodyText(container)).toBe('new attempt'))
   })
-
-  afterEach(() => {
-    cleanup()
-    listeners.clear()
-  })
-
-  it('subscribes to buddy events, coalesces deltas, keeps tool rows, and auto-scrolls', async () => {
-    render(<StreamHarness />)
-
-    await waitFor(() => {
-      expect(screen.getByText('running.streamingWaiting')).toBeInTheDocument()
+  it('subscribes before snapshot settles and reconciles replayed patches',async()=>{
+    let resolve!: (value:LiveReply)=>void
+    mocks.snapshot.mockReturnValue(new Promise<LiveReply>(r=>{resolve=r}))
+    const {container,rerender}=render(<Harness/>)
+    await act(async()=>{
+      emit({attempt:1,seq:2,change:{kind:'append',text:'already saved'}})
+      emit({attempt:1,seq:3,change:{kind:'append',text:' plus later'}})
+      resolve({attempt:1,seq:2,incremental:true,text:'already saved',actions:[]})
     })
-
-    const content = document.querySelector('.running-detail-content') as HTMLElement
-    expect(content).toBeTruthy()
-    const readScrollTop = mockAutoScroll(content)
-
-    await act(async () => {
-      emitStdout('哈', 'delta', 't1')
-      emitStdout('哈', 'delta', 't2')
-      emitStdout('\n下一行 有空格', 'delta', 't3')
-    })
-
-    await waitFor(() => {
-      const lines = document.querySelectorAll('.running-detail-line')
-      expect(lines).toHaveLength(1)
-      expect(lines[0]?.textContent).toBe('哈哈\n下一行 有空格')
-    })
-
-    await act(async () => {
-      const tool = parseCursorStreamLine(JSON.stringify({
-        type: 'tool_call',
-        subtype: 'started',
-        tool_call: { readToolCall: { args: { path: 'src/a.ts' } } }
-      }))
-      emitStdout(tool.text!, 'line', 't4')
-      emitStdout('后文继续', 'delta', 't5')
-      // Final flush duplicate would be filtered by parser; if a line-mode full copy
-      // were wrongly emitted it would create an extra row — assert it does not.
-      emitStdout('⏳ reconnecting', 'line', 't6')
-    })
-
-    await waitFor(() => {
-      const lines = [...document.querySelectorAll('.running-detail-line')].map((node) => node.textContent)
-      expect(lines).toEqual([
-        '哈哈\n下一行 有空格',
-        '🔧 read src/a.ts (started)',
-        '后文继续',
-        '⏳ reconnecting'
-      ])
-      expect(lines.join('\n').match(/哈哈/g)?.length).toBe(1)
-    })
-
-    expect(readScrollTop()).toBe(900)
-
-    // Long text: more deltas should keep sticking to the bottom.
-    await act(async () => {
-      for (let i = 0; i < 20; i++) {
-        emitStdout(`\n段落${i}`, 'delta', `long-${i}`)
-      }
-    })
-
-    await waitFor(() => {
-      expect(readScrollTop()).toBe(900)
-      const lines = document.querySelectorAll('.running-detail-line')
-      expect(lines.length).toBeGreaterThanOrEqual(5)
-      expect(lines[lines.length - 1]?.textContent ?? '').toContain('段落19')
-    })
-
-    // Persist the actual mounted component markup + project CSS for screenshot QA.
-    const outDir = join(process.cwd(), 'scripts/out')
-    mkdirSync(outDir, { recursive: true })
-    const html = `<!doctype html>
-<html>
-<head>
-<meta charset="utf-8" />
-<title>Buddy RunningDetailPanel live stream QA</title>
-<style>${projectRunningDetailCss()}
-body { margin: 0; padding: 24px; background: var(--bg); }
-.stream-harness { max-width: 720px; margin: 0 auto; }
-.running-detail-panel { max-height: 280px; }
-.running-detail-content { max-height: 240px; }
-</style>
-</head>
-<body>
-${document.querySelector('[data-testid="stream-harness"]')?.outerHTML ?? ''}
-</body>
-</html>`
-    writeFileSync(join(outDir, 'cursor-stream-component-qa.html'), html)
+    await waitFor(()=>expect(bodyText(container)).toBe('already saved plus later'))
+    mocks.snapshot.mockResolvedValue({attempt:1,seq:3,incremental:true,text:'different workspace',actions:[]})
+    rerender(<Harness workspace="other"/>)
+    await waitFor(()=>expect(bodyText(container)).toBe('different workspace'))
   })
 })
