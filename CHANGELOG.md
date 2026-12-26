@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.1.2] - 2026-12-26
+
+### Added
+- 统计 CodeBuddy ACP 用量与 Credit：监听 `usage_update._meta`（按会话隔离，仅持久化数值计数与模型 ID，不落盘原始元数据），并与本机 `~/.codebuddy/projects/<dir>/<sessionId>.jsonl`（支持 `CODEBUDDY_CONFIG_DIR`）按请求/轮次窗口对账去重（兼容 `inputTokens` 与 `prompt_tokens` 双帧及重叠缓存计数，拒绝符号链接、路径穿越与歧义匹配）
+- 回合详情与任务完成统计新增独立 `Credit` 展示（与 `Reported USD` 分离，支持 `0` 值与缺失星标提示，无 Credit 数据时隐藏该列），并补齐 `en` / `zh-CN` / `zh-TW` 的 `taskStats.credits` 文案；扩展 `RoundEventSummary`、`TaskActorStats`、`TaskStats` 可选字段
+
+### Fixed
+- 修复历史或缺失用量的 CodeBuddy 回合统计为空的问题：读取时从本机 CodeBuddy 会话日志只读补全（不改动原始历史记录、不污染事件文件缓存，且不与已报告总量重复相加）
+
+---
+
 ## [2.1.1] - 2026-12-26
 
 ### Changed
