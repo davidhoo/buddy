@@ -22,9 +22,10 @@ import type {
 import { defaultLauncherFor } from '../../shared/defaults'
 import { createLineSplitter, supportsClaudePartials, buildLauncherCommand, commandKindFor, isLauncherConfigError, kindNeedsPty, LauncherTimeoutError, parserActorForKind, runLauncher, runLauncherWithPty, type LauncherCommandKind, type LauncherRunResult } from './launchers'
 import { createRunLock, removeRunLock } from './locks'
-import { extractActorOutput, parseActorEvents, parseBuddyMessage, parseJsonlBuffer, ParsedActorLine } from './parsers'
+import { extractActorOutput, parseActorLine, parseActorEvents, parseBuddyMessage, parseJsonlBuffer, ParsedActorLine } from './parsers'
 import { buildActorPrompt, buildPingPrompt, hashText, nextActor as nextActorForSettings, implementerActor as resolveImplementerActor, actorDisplayName } from './prompts'
 import { BuddyStore } from './store'
+import { classifyFailure } from './failure-policy'
 import { TaskServiceManager, type ServiceRun } from './task-services'
 import { BuddyEventBus } from './events'
 import type { TaskNotifier } from './notifications'
@@ -296,12 +297,10 @@ export class BuddyRunner {
       const implementer = resolveImplementerActor(detail.settings)
       const reviewer = nextActorForSettings(implementer, detail.settings)
       // Clear the stale failed health_check result so the retry can re-trigger.
-      await this.store.updateTaskState(taskId, workspaceKey, (state) => ({
-        ...state,
-        health_check: null,
-        latest_failure: null,
-        last_error: null
-      }))
+      await this.store.updateTaskState(taskId, workspaceKey, (state) => {
+        if (!canStartFrom(state.status) || !needsHealthCheck(state,detail.settings)) throw new Error('Connectivity check already started')
+        return {...state,status:'PINGING',health_check:null,retry_schedule:null,latest_failure:null,last_error:null}
+      })
       const key = this.runControllerKey(workspaceKey, taskId)
       const controller = new AbortController()
       this.healthControllers.set(key, controller)
@@ -370,9 +369,11 @@ export class BuddyRunner {
           started_at: startedAt,
           status: 'running',
           session_id_before: sessionIdBefore ?? null,
-          session_id_after: null
+          session_id_after: null,
+          ...(detail.state.latest_failure?.ts ? {retry_of: detail.state.latest_failure.run_id ?? detail.state.latest_failure.ts} : {})
         },
         countdown: null,
+        retry_schedule: null,
         latest_failure: null,
         last_error: null,
         updated_at: startedAt
@@ -509,7 +510,7 @@ export class BuddyRunner {
       const cleaned = await this.cleanupServices(taskId, workspaceKey)
       await this.store.updateTaskState(taskId, workspaceKey, state => ({
         ...state, status: cleaned ? 'CANCELLED' : 'PAUSED', active_run: null,
-        countdown: null, pending_break: null, health_check: null, instruction_queue: [],
+        countdown: null, pending_break: null, health_check: null, instruction_queue: [], retry_schedule: null,
         updated_at: new Date().toISOString()
       }))
       if (!cleaned) throw new Error('Task services could not be cleaned up; task records were preserved')
@@ -595,20 +596,42 @@ export class BuddyRunner {
     live?: LiveRun
   ): Promise<LauncherRunResult> {
     const parser = parserActorForKind(actor, command.kind)
+    let checkpointWritten = false
+    let checkpoint = Promise.resolve()
     const onLine = (line: string) => {
       outputLines.push(line)
+      if (!checkpointWritten && runId.startsWith('run_')) {
+        try {
+          const parsed = parseActorLine(parser,line)
+          const sid = parsed.threadId ?? parsed.sessionId
+          if (sid) {
+            checkpointWritten = true
+            checkpoint = this.recordSessionCheckpoint(taskId,workspaceKey,runId,actor,sid).catch(()=>{})
+          }
+        } catch { /* a progress line is not a checkpoint */ }
+      }
       // Malformed progress must not terminate a process or change the final reply.
       try { live?.line(parser, line) } catch { /* unsupported event */ }
     }
     const options = { command: command.command, args: command.args, cwd,
       env: { ...env, ...(command.env ?? {}) }, timeoutMs, signal }
-    if (kindNeedsPty(command.kind)) {
-      const splitter = createLineSplitter(onLine)
-      try { return await runLauncherWithPty({ ...options, onData: splitter.push }) }
-      finally { splitter.flush() }
-    }
-    return runLauncher({ ...options, stdinText: command.stdinText,
-      onStdout: onLine, onStderr: line => stderrLines.push(line) })
+    try {
+      if (kindNeedsPty(command.kind)) {
+        const splitter = createLineSplitter(onLine)
+        try { return await runLauncherWithPty({ ...options, onData: splitter.push }) }
+        finally { splitter.flush() }
+      }
+      return await runLauncher({ ...options, stdinText: command.stdinText,
+        onStdout: onLine, onStderr: line => stderrLines.push(line) })
+    } finally { await checkpoint }
+  }
+
+  private async recordSessionCheckpoint(taskId:string,workspaceKey:string,runId:string,actor:string,sessionId:string):Promise<void> {
+    await this.store.updateTaskState(taskId,workspaceKey,state=>{
+      if(state.active_run?.run_id!==runId || state.active_run.actor!==actor) return state
+      return {...state,actor_sessions:{...state.actor_sessions,[actor]:sessionId},
+        active_run:{...state.active_run,session_id_after:sessionId}}
+    })
   }
 
   private async executePing(
@@ -942,7 +965,8 @@ export class BuddyRunner {
       const failureRecord: Failure = {
         actor: failedActor ?? undefined,
         message: `连通性检查失败：${failedActor ? actorDisplayName(failedActor) : '未知'} — ${failedReason ?? '未知错误'}`,
-        ts: failedAt
+        ts: failedAt,
+        ...classifyFailure(failedReason ?? '', new Date(failedAt))
       }
       await this.store.updateTaskState(taskId, workspaceKey, (state) => ({
         ...state,
@@ -1109,7 +1133,9 @@ export class BuddyRunner {
           sessionId = loaded.sessionId || sessionId
           availableModes = (loaded as { modes?: { availableModes?: Array<{ id: string }> } }).modes?.availableModes
           sessionResult = loaded
-        } catch {
+        } catch (error) {
+          const failure=classifyFailure(error instanceof Error?error.message:String(error))
+          if (failure.category!=='unknown') throw error
           const created = await client.newSession({ cwd })
           sessionId = created.sessionId
           availableModes = created.modes?.availableModes
@@ -1121,6 +1147,8 @@ export class BuddyRunner {
         availableModes = created.modes?.availableModes
         sessionResult = created
       }
+
+      await this.recordSessionCheckpoint(taskId,workspaceKey,runId,actor,sessionId)
 
       const autoMode = availableModes?.find(
         (m) => m.id === 'bypassPermissions' || m.id === 'acceptEdits'
@@ -1825,7 +1853,9 @@ export class BuddyRunner {
     const failure = {
       message,
       actor,
-      ts: new Date().toISOString()
+      run_id: runId,
+      ts: new Date().toISOString(),
+      ...classifyFailure(message)
     }
     const stateBefore = await this.store.readTaskState(taskId, workspaceKey)
     const pendingBreak = stateBefore.pending_break
@@ -1847,6 +1877,7 @@ export class BuddyRunner {
       consecutive_failures: newConsecutiveFailures,
       last_error: failure,
       latest_failure: failure,
+      retry_schedule: null,
       compact_retries: 0,
       updated_at: failure.ts
     }))
@@ -1854,7 +1885,7 @@ export class BuddyRunner {
       type: 'actor.failed',
       actor,
       run_id: runId,
-      payload: { error: message, run_id: runId, ...(otherActorBreak ? { pending_confirmation: otherActorBreak.actor } : {}) }
+      payload: { error: message, run_id: runId, category:failure.category, retry_at:failure.retry_at, ...(otherActorBreak ? { pending_confirmation: otherActorBreak.actor } : {}) }
     })
     if (otherActorBreak) {
       await this.store.appendTranscript(taskId, workspaceKey, 'system',

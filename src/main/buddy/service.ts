@@ -23,6 +23,7 @@ import type {
   TaskStats
 } from '../../shared/types'
 import { BuddyEventBus } from './events'
+import { RetryScheduler } from './retry-scheduler'
 import {
   getGitStatus,
   gitStageAll,
@@ -78,6 +79,7 @@ export class BuddyCoreService {
   private readonly runner: BuddyRunner
   private readonly events?: BuddyEventBus
   private coordinator?: QueueCoordinator
+  private readonly retryScheduler:RetryScheduler
   private readonly modelDiskCache: ModelCatalogDiskCache
   private readonly acpModelCache = new Map<string, ModelCacheMemEntry>()
   private readonly acpModelInflight = new Map<string, Promise<AcpModelList>>()
@@ -95,6 +97,7 @@ export class BuddyCoreService {
     const notifier = createTaskNotifier(this.store)
     this.runner = new BuddyRunner(this.store, { events: normalized.events, notifier })
     this.coordinator = new QueueCoordinator({ store: this.store, runner: this.runner, events: normalized.events })
+    this.retryScheduler=new RetryScheduler(this.store,(task,workspace)=>this.runner.startTask(task,{workspace_key:workspace}),this.events)
     this.runner.onTaskTerminal = (workspaceKey) => {
       void this.coordinator?.onTaskTerminal(workspaceKey)
     }
@@ -379,16 +382,24 @@ export class BuddyCoreService {
 
   async deleteTask(taskId: string, workspaceKey?: string): Promise<void> {
     if (!workspaceKey) throw new Error('workspaceKey is required')
+    if((await this.store.readTaskState(taskId,workspaceKey)).retry_schedule) await this.retryScheduler.cancel(taskId,workspaceKey)
     await this.runner.cancelTask(taskId, workspaceKey)
     await this.store.deleteTask(taskId, workspaceKey)
     // Removing a blocking task may unblock the queue.
     void this.coordinator?.onTaskTerminal(workspaceKey)
   }
 
+  async setScheduledRetry(taskId:string,workspaceKey:string,enabled:boolean):Promise<void>{
+    if(!workspaceKey)throw Error('workspaceKey is required')
+    if(enabled)await this.retryScheduler.schedule(taskId,workspaceKey)
+    else await this.retryScheduler.cancel(taskId,workspaceKey)
+  }
+
   async startTask(taskId: string, input: StartTaskInput): Promise<void> {
     if (!input.workspace_key) throw new Error('workspace_key is required')
     const state = await this.store.readTaskState(taskId, input.workspace_key).catch(() => null)
     if (state?.status === 'CANCELLED') throw new Error('Task has been cancelled')
+    if(state?.retry_schedule) await this.retryScheduler.cancel(taskId,input.workspace_key)
     // A queued task must not be started directly by the renderer via runner.startTask, because
     // runner.canStartFrom('QUEUED') is false. Any manual user start on a queued task — whether
     // waiting, superseded, or a blocked active task (PAUSED/FAILED) — goes through the
@@ -417,6 +428,7 @@ export class BuddyCoreService {
 
   async interrupt(taskId: string, workspaceKey?: string): Promise<void> {
     if (!workspaceKey) throw new Error('workspaceKey is required')
+    if((await this.store.readTaskState(taskId,workspaceKey)).retry_schedule) await this.retryScheduler.cancel(taskId,workspaceKey)
     await this.runner.interrupt(taskId, workspaceKey)
     // A user interrupt moves the task to PAUSED, which may block (queued) or free (immediate)
     // the workspace queue. Re-evaluate once.
@@ -425,6 +437,7 @@ export class BuddyCoreService {
 
   async cancelTask(taskId: string, workspaceKey?: string): Promise<void> {
     if (!workspaceKey) throw new Error('workspaceKey is required')
+    if((await this.store.readTaskState(taskId,workspaceKey)).retry_schedule) await this.retryScheduler.cancel(taskId,workspaceKey)
     await this.runner.cancelTask(taskId, workspaceKey)
   }
 
@@ -584,6 +597,7 @@ export class BuddyCoreService {
     // A previously-running queued task is now PAUSED and blocks its queue — no auto-start.
     // Unblocked workspaces with waiting tasks will start their queue head.
     await this.coordinator?.rebuildAndReconcileAll()
+    await this.retryScheduler.restore()
   }
 
   /**

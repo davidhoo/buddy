@@ -32,6 +32,8 @@ interface StatusBarProps {
   globalSettings: GlobalSettings | null
   onInterrupt: () => void
   onRetry: () => void
+  onScheduleRetry?: (enabled:boolean)=>void
+  retryScheduling?: boolean
   onResume: () => void
   onRetryHealthCheck: () => void
   isRetryingHealthCheck: boolean
@@ -81,6 +83,8 @@ export function StatusBar({
   globalSettings,
   onInterrupt: _onInterrupt,
   onRetry,
+  onScheduleRetry,
+  retryScheduling,
   onResume,
   onRetryHealthCheck,
   isRetryingHealthCheck,
@@ -158,6 +162,9 @@ export function StatusBar({
           <FailureDetail
             status={taskState?.status}
             failure={latestFailure}
+            scheduled={taskState?.retry_schedule?.at}
+            onSchedule={onScheduleRetry}
+            busy={retryScheduling}
             t={t}
             lang={lang}
           />
@@ -303,15 +310,21 @@ function InlineStatus({
 function FailureDetail({
   status,
   failure,
+  scheduled,
+  onSchedule,
+  busy,
   t,
   lang
 }: {
   status: TaskStatus | undefined
   failure: Failure | null
+  scheduled?:string
+  onSchedule?: (enabled:boolean)=>void
+  busy?:boolean
   t: TFunction
   lang: Language
 }) {
-  if (status !== 'FAILED' || !failure?.message) return null
+  if ((status !== 'FAILED'&&status!=='PAUSED') || !failure?.message) return null
   const failureSnippet = truncate(decodeErrorText(failure.message), 240)
   const failureActor = failure.actor ? actorLabel(failure.actor, t) : ''
   const failureWhen = failure.ts ? formatTimeWithRelativeDate(failure.ts, lang) : ''
@@ -322,9 +335,15 @@ function FailureDetail({
           {failureActor}{failureActor && failureWhen ? ' · ' : ''}{failureWhen}
         </div>
       )}
+      {failure.category&&<div className="font-medium mb-1">{t(('failure.category.'+failure.category) as TranslationKey)}</div>}
       <pre className="whitespace-pre-wrap break-words font-sans leading-relaxed">
         {failureSnippet}
       </pre>
+      {scheduled&&<div className="mt-2 text-fg-muted">{t('failure.retryScheduled',{time:formatTimeWithRelativeDate(scheduled,lang)})}</div>}
+      {status==='FAILED'&&onSchedule&&(scheduled||(failure.retry_at&&Date.parse(failure.retry_at)>Date.now()&&['quota','rate_limit'].includes(failure.category??'')))&&
+        <button disabled={busy} onClick={()=>onSchedule(!scheduled)} className="mt-2 rounded border border-border px-2 py-1 text-accent disabled:opacity-50">
+          {scheduled?t('failure.retryCancel'):t('failure.retryOneShot',{time:formatTimeWithRelativeDate(failure.retry_at!,lang)})}
+        </button>}
     </div>
   )
 }

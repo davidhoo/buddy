@@ -4,7 +4,7 @@ import { modelMemoryKey, readModelMemory } from './lib/agent-memory'
 import { useQuery, useQueries } from '@tanstack/react-query'
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
 import { ChevronDown, FolderOpen, GitBranch, X, Image as ImageIcon, File as FileIcon } from 'lucide-react'
-import { useHealthCheck, useBootstrap, useTasks, useTaskDetail, useCreateTask, useSendMessage, useStartTask, useInterrupt, useDeleteTask, useEnqueueInstruction, useDequeueInstruction, useClearInstructionQueue, useInterruptAndInsert, useGitStatus } from './hooks/useBuddy'
+import { useHealthCheck, useBootstrap, useTasks, useTaskDetail, useCreateTask, useSendMessage, useStartTask, useInterrupt, useDeleteTask, useEnqueueInstruction, useDequeueInstruction, useClearInstructionQueue, useInterruptAndInsert, useGitStatus, useScheduledRetry } from './hooks/useBuddy'
 import { ChangesModal } from './components/ChangesModal'
 import { hasGitChangedFiles } from './components/FileStatus'
 import { useCancelTask } from './hooks/useBuddy'
@@ -152,6 +152,7 @@ export default function App() {
   const deleteTask = useDeleteTask()
   const sendMessage = useSendMessage()
   const startTask = useStartTask()
+  const scheduledRetry=useScheduledRetry()
   const interrupt = useInterrupt()
   const cancelTask = useCancelTask()
   const enqueueInstruction = useEnqueueInstruction()
@@ -773,6 +774,10 @@ export default function App() {
                 globalSettings={bootstrap?.global_settings ?? null}
                 onInterrupt={handleInterrupt}
                 onRetry={() => handleStartTask()}
+                onScheduleRetry={enabled=>{
+                  if(selectedTaskId&&selectedWorkspaceKey)scheduledRetry.mutate({taskId:selectedTaskId,workspaceKey:selectedWorkspaceKey,enabled},{onError:error=>window.alert(error instanceof Error?error.message:String(error))})
+                }}
+                retryScheduling={scheduledRetry.isPending}
                 onResume={() => handleStartTask()}
                 onRetryHealthCheck={handleRetryHealthCheck}
                 isRetryingHealthCheck={isRetryingHealthCheck}

@@ -54,7 +54,16 @@ const ACTORS = [
 ] as const
 
 export class BuddyStore {
+  private readonly writeTails = new Map<string, Promise<unknown>>()
   constructor(public readonly dataRoot: string) {}
+
+  private async serializeTaskWrite<T>(taskId:string,workspaceKey:string,operation:()=>Promise<T>):Promise<T> {
+    const key=JSON.stringify([workspaceKey,taskId])
+    const previous=this.writeTails.get(key)??Promise.resolve()
+    const next=previous.catch(()=>{}).then(operation)
+    this.writeTails.set(key,next)
+    try { return await next } finally { if(this.writeTails.get(key)===next)this.writeTails.delete(key) }
+  }
 
   async getTasks(): Promise<Task[]> {
     const paths = createBuddyPaths(this.dataRoot)
@@ -230,8 +239,10 @@ export class BuddyStore {
     workspaceKey: string,
     update: (state: TaskState) => TaskState
   ): Promise<TaskState> {
-    const next = update(await this.readTaskState(taskId, workspaceKey))
-    return this.writeTaskState(taskId, workspaceKey, next)
+    return this.serializeTaskWrite(taskId,workspaceKey,async()=>{
+      const next = update(await this.readTaskState(taskId, workspaceKey))
+      return this.writeTaskState(taskId, workspaceKey, next)
+    })
   }
 
   async appendTaskEvent(
@@ -239,27 +250,29 @@ export class BuddyStore {
     workspaceKey: string,
     event: Omit<Event, 'seq' | 'ts'> & Partial<Pick<Event, 'seq' | 'ts'>>
   ): Promise<Event> {
-    const events = await this.readEvents(taskId, workspaceKey)
-    const state = await this.readTaskState(taskId, workspaceKey)
-    const next: Event = {
-      seq: event.seq ?? Math.max(
-        state.event_seq ?? 0,
-        events.reduce((max, item) => Math.max(max, item.seq), 0)
-      ) + 1,
-      task_id: taskId,
-      ts: event.ts ?? utcNow(),
-      type: event.type,
-      actor: event.actor,
-      run_id: event.run_id,
-      payload: event.payload
-    }
-    const redacted = redactJsonValue(next)
-    await appendEventLine(this.eventsPath(taskId, workspaceKey), redacted)
-    await this.writeTaskState(taskId, workspaceKey, {
-      ...state,
-      event_seq: next.seq
+    return this.serializeTaskWrite(taskId,workspaceKey,async()=>{
+      const events = await this.readEvents(taskId, workspaceKey)
+      const state = await this.readTaskState(taskId, workspaceKey)
+      const next: Event = {
+        seq: event.seq ?? Math.max(
+          state.event_seq ?? 0,
+          events.reduce((max, item) => Math.max(max, item.seq), 0)
+        ) + 1,
+        task_id: taskId,
+        ts: event.ts ?? utcNow(),
+        type: event.type,
+        actor: event.actor,
+        run_id: event.run_id,
+        payload: event.payload
+      }
+      const redacted = redactJsonValue(next)
+      await appendEventLine(this.eventsPath(taskId, workspaceKey), redacted)
+      await this.writeTaskState(taskId, workspaceKey, {
+        ...state,
+        event_seq: next.seq
+      })
+      return redacted
     })
-    return redacted
   }
 
   async appendTranscript(
@@ -269,24 +282,26 @@ export class BuddyStore {
     content: string,
     meta: Record<string, unknown> = {}
   ): Promise<TranscriptEntry> {
-    const state = await this.readTaskState(taskId, workspaceKey)
-    const seq = (state.transcript_seq ?? 0) + 1
-    const row = {
-      seq,
-      ts: utcNow(),
-      role,
-      content,
-      meta
-    }
-    await atomicAppendText(
-      this.transcriptJsonlPath(taskId, workspaceKey),
-      `${stringifyPythonJsonLine(row)}\n`
-    )
-    await this.writeTaskState(taskId, workspaceKey, {
-      ...state,
-      transcript_seq: seq
+    return this.serializeTaskWrite(taskId,workspaceKey,async()=>{
+      const state = await this.readTaskState(taskId, workspaceKey)
+      const seq = (state.transcript_seq ?? 0) + 1
+      const row = {
+        seq,
+        ts: utcNow(),
+        role,
+        content,
+        meta
+      }
+      await atomicAppendText(
+        this.transcriptJsonlPath(taskId, workspaceKey),
+        `${stringifyPythonJsonLine(row)}\n`
+      )
+      await this.writeTaskState(taskId, workspaceKey, {
+        ...state,
+        transcript_seq: seq
+      })
+      return row
     })
-    return row
   }
 
   async enqueueInstruction(
@@ -333,14 +348,16 @@ export class BuddyStore {
     taskId: string,
     workspaceKey: string
   ): Promise<InstructionQueueItem[]> {
-    const state = await this.readTaskState(taskId, workspaceKey)
-    const items = state.instruction_queue ?? []
-    if (items.length === 0) return []
-    await this.writeTaskState(taskId, workspaceKey, {
-      ...state,
-      instruction_queue: []
+    return this.serializeTaskWrite(taskId,workspaceKey,async()=>{
+      const state = await this.readTaskState(taskId, workspaceKey)
+      const items = state.instruction_queue ?? []
+      if (items.length === 0) return []
+      await this.writeTaskState(taskId, workspaceKey, {
+        ...state,
+        instruction_queue: []
+      })
+      return items
     })
-    return items
   }
 
   taskDirectory(taskId: string, workspaceKey: string): string {

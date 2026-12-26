@@ -88,6 +88,14 @@ export function useDeleteTask() {
   })
 }
 
+export function useScheduledRetry() {
+  const client=useQueryClient()
+  return useMutation({
+    mutationFn:({taskId,workspaceKey,enabled}:{taskId:string;workspaceKey:string;enabled:boolean})=>api.setScheduledRetry(taskId,workspaceKey,enabled),
+    onSettled:(_data,_error,vars)=>client.invalidateQueries({queryKey:['task',vars.taskId,vars.workspaceKey]})
+  })
+}
+
 export function useStartTask() {
   const queryClient = useQueryClient()
 

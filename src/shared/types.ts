@@ -101,6 +101,7 @@ export interface TaskState {
   pending_break?: { actor?: string; round?: number } | null
   break_rejected_by?: { actor?: string; round?: number } | null
   latest_failure?: Failure | null
+  retry_schedule?: RetrySchedule | null
   health_check?: HealthCheckResult | null
   compact_retries?: number
   execution_mode?: ExecutionMode
@@ -124,6 +125,7 @@ export interface ActiveRun {
   status?: 'running'
   session_id_before?: string | null
   session_id_after?: string | null
+  retry_of?: string
 }
 
 export interface TaskSettings {
@@ -210,6 +212,14 @@ export interface Event {
   payload: Record<string, unknown>
 }
 
+export type FailureCategory = 'quota' | 'rate_limit' | 'auth' | 'network' | 'timeout' | 'configuration' | 'unknown'
+export interface RetrySchedule {
+  id: string
+  at: string
+  failure_ts: string
+  failure_run_id?: string
+  actor?: string
+}
 export interface Failure {
   message: string
   actor?: string
@@ -217,6 +227,8 @@ export interface Failure {
   ts?: string
   output_file?: string
   event_file?: string
+  category?: FailureCategory
+  retry_at?: string
 }
 
 export interface HealthResponse {

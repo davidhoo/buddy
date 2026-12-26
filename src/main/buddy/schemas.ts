@@ -64,7 +64,8 @@ const activeRunSchema = z.object({
   started_at: z.string(),
   status: z.literal('running').optional(),
   session_id_before: z.string().nullable().optional(),
-  session_id_after: z.string().nullable().optional()
+  session_id_after: z.string().nullable().optional(),
+  retry_of: z.string().optional()
 })
 
 const countdownSchema = z.object({
@@ -82,7 +83,9 @@ const failureSchema = z.object({
   run_id: z.string().optional(),
   ts: z.string().optional(),
   output_file: z.string().optional(),
-  event_file: z.string().optional()
+  event_file: z.string().optional(),
+  category: z.enum(['quota','rate_limit','auth','network','timeout','configuration','unknown']).optional(),
+  retry_at: z.string().optional()
 })
 
 const attachmentMetaSchema = z.object({
@@ -138,6 +141,7 @@ export const taskStateSchema = z.object({
   pending_break: z.object({ actor: z.string().optional(), round: z.number().optional() }).nullable().optional(),
   break_rejected_by: z.object({ actor: z.string().optional(), round: z.number().optional() }).nullable().optional(),
   latest_failure: failureSchema.nullable().optional(),
+  retry_schedule: z.object({id:z.string(),at:z.string(),failure_ts:z.string(),failure_run_id:z.string().optional(),actor:z.string().optional()}).nullable().optional(),
   health_check: healthCheckResultSchema.nullable().optional(),
   compact_retries: z.number().optional(),
   execution_mode: executionModeSchema.optional(),

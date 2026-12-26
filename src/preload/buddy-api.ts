@@ -92,6 +92,7 @@ export function createBuddyPreloadApi(ipc: IpcLike) {
       ipc.invoke('buddy:createTask', input) as Promise<CreateTaskResult>,
     deleteTask: (taskId: string, workspaceKey?: string): Promise<void> =>
       ipc.invoke('buddy:deleteTask', taskId, workspaceKey) as Promise<void>,
+    setScheduledRetry: (taskId:string,workspaceKey:string,enabled:boolean):Promise<void>=>ipc.invoke('buddy:setScheduledRetry',taskId,workspaceKey,enabled) as Promise<void>,
     startTask: (taskId: string, input: StartTaskInput): Promise<void> =>
       ipc.invoke('buddy:startTask', taskId, input) as Promise<void>,
     sendMessage: (taskId: string, input: SendMessageInput): Promise<void> =>

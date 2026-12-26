@@ -35,6 +35,7 @@ export interface BuddyHandlerService {
   getTaskDetail(taskId: string, workspaceKey?: string): Promise<unknown>
   createTask(input: CreateTaskInput): Promise<unknown>
   deleteTask(taskId: string, workspaceKey?: string): Promise<void>
+  setScheduledRetry(taskId:string,workspaceKey:string,enabled:boolean):Promise<void>
   startTask(taskId: string, input: StartTaskInput): Promise<void>
   sendMessage(taskId: string, input: SendMessageInput): Promise<void>
   skipCountdown(taskId: string, input: CountdownInput): Promise<void>
@@ -118,6 +119,7 @@ export function registerBuddyHandlers(ipcMain: IpcHandle, service: BuddyHandlerS
   ipcMain.handle('buddy:deleteTask', (_event, taskId: string, workspaceKey?: string) =>
     service.deleteTask(taskId, workspaceKey)
   )
+  ipcMain.handle('buddy:setScheduledRetry', (_event,taskId:string,workspaceKey:string,enabled:boolean)=>service.setScheduledRetry(taskId,workspaceKey,enabled))
   ipcMain.handle('buddy:startTask', (_event, taskId: string, input: StartTaskInput) =>
     service.startTask(taskId, input)
   )

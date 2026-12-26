@@ -34,6 +34,7 @@ export const api = {
     buddy().deleteTask(taskId, workspaceKey),
   cancelTask: (taskId: string, workspaceKey?: string) =>
     buddy().cancelTask(taskId, workspaceKey),
+  setScheduledRetry: (taskId:string,workspaceKey:string,enabled:boolean)=>buddy().setScheduledRetry(taskId,workspaceKey,enabled),
   startTask: (taskId: string, data: StartTaskInput) =>
     buddy().startTask(taskId, data),
   sendMessage: (taskId: string, data: SendMessageInput) =>

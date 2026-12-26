@@ -152,6 +152,10 @@ export function buildActorPrompt(input: BuildActorPromptInput): string {
     )
   }
 
+  if (state.active_run?.retry_of) {
+    parts.push('', '## Resuming an interrupted attempt',
+      'The previous attempt did not complete. Continue from the current workspace and existing session; verify files, service state and any external effects before repeating operations. Do not treat the failed attempt as approval or completion.')
+  }
   if (input.userMessage) {
     parts.push('', '## Human message', input.userMessage)
   }
