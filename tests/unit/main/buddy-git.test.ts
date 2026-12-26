@@ -18,7 +18,7 @@ import {
 
 function createTestRepo(): string {
   const dir = mkdtempSync(join(tmpdir(), 'buddy-git-test-'))
-  execSync('git init', { cwd: dir })
+  execSync('git init --initial-branch=main', { cwd: dir })
   execSync('git config user.email test@test.com', { cwd: dir })
   execSync('git config user.name Test', { cwd: dir })
   return dir
@@ -27,7 +27,7 @@ function createTestRepo(): string {
 /** Create a bare remote repo and add it to `dir` under the given remote name. */
 function addBareRemote(dir: string, name: string): string {
   const bare = mkdtempSync(join(tmpdir(), `buddy-git-bare-${name}-`))
-  execSync(`git init --bare`, { cwd: bare })
+  execSync(`git init --bare --initial-branch=main`, { cwd: bare })
   execSync(`git remote add ${name} ${bare}`, { cwd: dir })
   return bare
 }
