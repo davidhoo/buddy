@@ -588,10 +588,33 @@ function findBuddyJsonObject(text: string): string | null {
   const match = text.match(/\{\s*"type"\s*:\s*"(chat|break)"/)
   if (!match || match.index === undefined) return null
 
+  return balancedObject(text, match.index, true)
+}
+
+// ACP adapters may concatenate a progress message, the final reply and an
+// empty chat terminator. Only select the last substantive reply if the entire
+// stream consists of Buddy envelopes. Preserve normal parsing for prose,
+// quoted examples, malformed output and all non-ACP launches.
+export function parseAcpReply(text: string): BuddyMessage {
+  let last: BuddyMessage | undefined
+  let offset = 0
+  while (offset < text.length) {
+    if (/\s/.test(text[offset])) { offset++; continue }
+    if (text[offset] !== '{') return parseBuddyMessage(text)
+    const raw = balancedObject(text, offset, false)
+    if (!raw) return parseBuddyMessage(text)
+    const message = parseBuddyJsonCandidate(raw)
+    if (!message) return parseBuddyMessage(text)
+    if (message.kind === 'break' || message.text.trim()) last = message
+    offset += raw.length
+  }
+  return last ?? parseBuddyMessage(text)
+}
+
+function balancedObject(text: string, start: number, allowMarkdown: boolean): string | null {
   let depth = 0
   let inString = false
   let escape = false
-  const start = match.index
 
   for (let i = start; i < text.length; i++) {
     const ch = text[i]
@@ -606,7 +629,7 @@ function findBuddyJsonObject(text: string): string | null {
     // Markdown inline code is same-line only. Skip a matched `...` span so
     // unescaped `"}` inside it does not break depth tracking; an unpaired `
     // stays a normal character and must not lock the scanner until EOF.
-    if (ch === '`') {
+    if (allowMarkdown && ch === '`') {
       const nextBacktick = text.indexOf('`', i + 1)
       const nextNewline = text.indexOf('\n', i + 1)
       if (nextBacktick !== -1 && (nextNewline === -1 || nextBacktick < nextNewline)) {

@@ -22,7 +22,7 @@ import type {
 import { defaultLauncherFor } from '../../shared/defaults'
 import { createLineSplitter, supportsClaudePartials, buildLauncherCommand, commandKindFor, isLauncherConfigError, kindNeedsPty, LauncherTimeoutError, parserActorForKind, runLauncher, runLauncherWithPty, type LauncherCommandKind, type LauncherRunResult } from './launchers'
 import { createRunLock, removeRunLock } from './locks'
-import { extractActorOutput, parseActorLine, parseActorEvents, parseBuddyMessage, parseJsonlBuffer, ParsedActorLine } from './parsers'
+import { extractActorOutput, parseActorLine, parseActorEvents, parseAcpReply, parseBuddyMessage, parseJsonlBuffer, ParsedActorLine } from './parsers'
 import { buildActorPrompt, buildPingPrompt, hashText, nextActor as nextActorForSettings, implementerActor as resolveImplementerActor, actorDisplayName } from './prompts'
 import { BuddyStore } from './store'
 import { classifyFailure } from './failure-policy'
@@ -1180,7 +1180,7 @@ export class BuddyRunner {
         {
           onContentDelta: (text) => {
             outputText += text
-            live?.delta(text)
+            live?.delta(text, 'acp')
           },
           onUsage: (usage) => {
             usageWrites = usageWrites.then(() => persistUsage('acp.usage', usage))
@@ -1230,7 +1230,8 @@ export class BuddyRunner {
         outputText,
         [{ text: outputText, sessionId }],
         elapsedMs,
-        0
+        0,
+        'acp'
       )
     } catch (error) {
       // User interrupt: pauseAndAbortRun already cleared active_run and aborted the signal.
@@ -1572,7 +1573,8 @@ export class BuddyRunner {
     outputText: string,
     parsedLines: ParsedActorLine[],
     elapsedMs: number,
-    exitCode: number
+    exitCode: number,
+    protocol: 'cli' | 'acp' = 'cli'
   ): Promise<void> {
     // Guard: if the task was interrupted (active_run cleared or changed), skip completion
     const currentState = await this.store.readTaskState(taskId, workspaceKey)
@@ -1583,7 +1585,7 @@ export class BuddyRunner {
     const text = outputText
     const sessionId = lastValue(parsedLines.map((line) => line.sessionId))
     const threadId = lastValue(parsedLines.map((line) => line.threadId))
-    const message = parseBuddyMessage(text)
+    const message = protocol === 'acp' ? parseAcpReply(text) : parseBuddyMessage(text)
 
     // Degraded response detection: if the output consists only of noise placeholders
     // (e.g. "..." from step_start events) with no buddy protocol JSON, the actor's

@@ -15,6 +15,16 @@ describe('live assistant text', () => {
     expect(new BodyDecoder().push('{"content":"here')).toBe('here')
   })
 
+  it('streams consecutive envelopes even without an intervening tool, ignoring trailing prose', () => {
+    const raw = ['进度','最终内容',''].map(content => JSON.stringify({type:'chat',content})).join('\n')
+    expect(new BodyDecoder().push(raw)).toBe('进度')
+    for (const parts of [[raw], raw.split('')]) {
+      const decoder = new BodyDecoder()
+      expect(parts.map(part => decoder.push(part, 'acp')).join('')).toBe('进度最终内容')
+      expect(decoder.push(' example ' + raw, 'acp')).toBe('')
+    }
+  })
+
   it('keeps actions paired, never leaks tool text, ignores late and replayed patches', () => {
     const events = new BuddyEventBus()
     const abort = new AbortController()

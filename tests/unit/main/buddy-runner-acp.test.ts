@@ -7,7 +7,10 @@ import { BuddyStore } from '../../../src/main/buddy/store'
 import { BuddyEventBus } from '../../../src/main/buddy/events'
 
 describe('BuddyRunner with ACP protocol', () => {
-  it('executes ACP agent round, receives stream events, and saves session', async () => {
+  it.each([
+    { chunks: ['Hello from ACP agent!'], expected: 'Hello from ACP agent!' },
+    { chunks: ['progress', 'complete reply', ''].map(content => JSON.stringify({ type: 'chat', content })), expected: 'complete reply' }
+  ])('executes ACP, saves the session and records only $expected', async ({ chunks, expected }) => {
     const root = await mkdtemp(join(tmpdir(), 'buddy-runner-acp-'))
     const fakeAcpServer = join(root, 'fake-acp-agent.js')
 
@@ -35,11 +38,10 @@ describe('BuddyRunner with ACP protocol', () => {
             result: { sessionId: 'acp_session_999' }
           }) + '\\n');
         } else if (req.method === 'session/prompt') {
-          // Stream some content delta
-          process.stdout.write(JSON.stringify({
+          for (const text of ${JSON.stringify(chunks)}) process.stdout.write(JSON.stringify({
             jsonrpc: '2.0',
             method: 'session/contentDelta',
-            params: { text: 'Hello from ACP agent!' }
+            params: { text }
           }) + '\\n');
 
           // Complete the prompt
@@ -92,14 +94,16 @@ describe('BuddyRunner with ACP protocol', () => {
     expect(detail.state.status).toBe('PAUSED')
     expect(detail.state.actor_sessions?.['opencode']).toBe('acp_session_999')
     expect(detail.state.opencode_session_id).toBe('acp_session_999')
-    expect(stdoutDeltas).toContain('Hello from ACP agent!')
+    expect(stdoutDeltas.join('')).toContain(expected)
 
     const transcriptJsonl = await readFile(
       join(root, 'workspaces', created.workspace_key, 'tasks', 'acp-demo', 'transcript.jsonl'),
       'utf8'
     )
     const transcriptRow = JSON.parse(transcriptJsonl.split('\n')[0])
-    expect(transcriptRow.content).toBe('Hello from ACP agent!')
+    expect(transcriptRow.content).toBe(expected)
+    expect(detail.transcript.filter(row => row.role === 'opencode')).toHaveLength(1)
+    expect(detail.events.find(event => event.type === 'actor.completed')?.payload.raw_text).toBe(chunks.join(''))
   })
 
   it('handles buddy_propose_break tool invocation and marks pending break', async () => {

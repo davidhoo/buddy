@@ -7,6 +7,28 @@ const fs=require('node:fs/promises')
 const path=require('node:path')
 const {installStreamObserver,getStreamReport}=require('./stream-observer.cjs')
 
+// Independent check for the synthetic chat-only prompt. A correct DOM can
+// still mirror a truncated transcript if only the progress preamble was saved.
+function inspectAnswer(raw, content) {
+  if (!raw || !content.trim()) return
+  raw = raw.trim()
+  if (raw === content.trim() && !raw.startsWith('{')) return { progress: 0, matches: true }
+  const envelope = /\s*\{\s*"type"\s*:\s*"chat"\s*,\s*"content"\s*:\s*"(?:[^"\\]|\\.)*"\s*\}/y
+  let offset = 0, last = '', progress = 0
+  while (offset < raw.length) {
+    const match = envelope.exec(raw)
+    if (!match) return
+    let value
+    try { value = JSON.parse(match[0]).content } catch { return }
+    if (value.trim()) {
+      progress += last.length
+      last = value
+    }
+    offset = envelope.lastIndex
+  }
+  return { progress, matches: last === content }
+}
+
 async function main() {
   if(process.env.BUDDY_RUN_REAL_STREAM!=='1')throw Error('Set BUDDY_RUN_REAL_STREAM=1 only after confirming real-agent quota and authorization')
   const [configuration,direction,mode]=process.argv.slice(2)
@@ -49,8 +71,28 @@ async function main() {
     await page.getByText(input.task_id,{exact:true}).first().click({timeout:15000})
     const read=()=>page.evaluate(t=>window.buddy.getTaskDetail(t.task,t.workspace_key),task)
     const records=[]
+    const captured=new Set()
+    // Only the isolated synthetic conversation is captured. Keep images private.
+    await page.exposeFunction('captureActiveTurn',async run=>{
+      if(!/^run_[a-zA-Z0-9_]+$/.test(run)||captured.has(run))return
+      captured.add(run)
+      await page.screenshot({path:path.join(root,run+'.png')}).catch(()=>{})
+    })
     async function attempt(resumed){
       await installStreamObserver(page)
+      await page.evaluate(()=>{
+        window.__captureObserver?.disconnect()
+        const seen=new Set()
+        window.__captureObserver=new MutationObserver(()=>{
+          const active=document.querySelector('.running-status[data-run]')
+          if(!active||seen.has(active.dataset.run))return
+          const n=Array.from(active.querySelectorAll('[data-stream-text]')).reduce((n,el)=>n+el.textContent.length,0)
+          if(n<65)return
+          seen.add(active.dataset.run)
+          void window.captureActiveTurn(active.dataset.run)
+        })
+        window.__captureObserver.observe(document.body,{childList:true,subtree:true,characterData:true})
+      })
       const initial=await read()
       const before=initial.transcript.length
       await page.evaluate(({task,direction,resumed})=>{
@@ -67,19 +109,44 @@ async function main() {
         return 'RUNNING'
       },{timeout:480000,intervals:[250,500,1000,2000]}).not.toBe('RUNNING')
       const detail=await read()
+      if(!detail.latest_failure)await expect(page.locator('.conversation-turn .round-events-section')).toHaveCount(resumed?4:2,{timeout:10000})
       const observed=await getStreamReport(page)
-      const replies=detail.transcript.slice(before).filter(e=>e.role==='claude'||e.role==='codex')
-        .map(e=>({actor:e.role,run:e.meta?.run_id,streamMode:e.meta?.stream_mode,characters:e.content.length,
-          sessionMode:detail.events.find(ev=>ev.type==='actor.started'&&ev.run_id===e.meta?.run_id)?.payload?.mode}))
+      const replies=[]
+      for(const [index,e] of detail.transcript.entries()){
+        if(index<before||!['claude','codex'].includes(e.role))continue
+        const run=e.meta?.run_id
+        const events=detail.events.filter(ev=>ev.run_id===run)
+        const stream=observed.runs.filter(x=>x.run===run).at(-1)
+        const completions=events.filter(ev=>ev.type==='actor.completed')
+        const completed=Date.parse(completions[0]?.ts)
+        const answer=inspectAnswer(completions[0]?.payload?.raw_text,e.content)
+        const rawMatches=completions.length===1&&answer?.matches===true
+        // Do not credit a streaming preamble followed by a whole-block answer.
+        const beforeEnd=stream?.updates.filter(u=>u.visibleAt<completed&&u.length>(answer?.progress??0))??[]
+        const session=detail.state.actor_sessions?.[e.role]
+        const previous=initial.state.actor_sessions?.[e.role]
+        const selector='.conversation-turn[data-turn-index="'+index+'"] .message-body'
+        const finalMatches=await page.evaluate(({selector,content})=>{
+          const bodies=document.querySelectorAll(selector)
+          const normalize=s=>s.replace(/\s+/g,'')
+          return bodies.length===1&&normalize(bodies[0].textContent)===normalize(content)
+        },{selector,content:e.content})
+        replies.push({actor:e.role,run,protocol:launchers[e.role].protocol,streamMode:e.meta?.stream_mode,
+          characters:e.content.length,progressCharacters:answer?.progress,completed,finalMatches,rawMatches,
+          sessionMode:events.find(ev=>ev.type==='actor.started')?.payload?.mode,
+          sessionVerified:!!session&&(resumed?session===previous:!previous),
+          deltas:stream?.deltas??0,updatesBeforeEnd:new Set(beforeEnd.map(u=>u.deltas)).size})
+      }
       const result={resumed,status:detail.state.status,replies,observed}
       records.push(result)
-      await fs.writeFile(path.join(root,'evidence.json'),JSON.stringify(records,null,2),{mode:0o600})
-      for(const reply of replies){
-        const run=observed?.runs.filter(r=>r.run===reply.run).at(-1)
-        console.log({resumed,actor:reply.actor,streamMode:reply.streamMode,sessionMode:reply.sessionMode,deltas:run?.deltas||0,visibleUpdates:run?.visibleUpdates||0})
-      }
-      if(detail.latest_failure||replies.length!==2||new Set(replies.map(e=>e.actor)).size!==2||
-          replies.some(reply=>{const r=observed?.runs.filter(x=>x.run===reply.run).at(-1);return reply.streamMode!=='incremental'||!r||r.deltas<2||r.visibleUpdates<2}))
+      await fs.writeFile(path.join(root,'evidence.json.tmp'),JSON.stringify(records,null,2),{mode:0o600})
+      await fs.rename(path.join(root,'evidence.json.tmp'),path.join(root,'evidence.json'))
+      await page.screenshot({path:path.join(root,resumed?'resumed.png':'initial.png')})
+      console.log({resumed,status:result.status,replies})
+      if(detail.latest_failure||replies.length!==2||replies[0].actor!==direction||
+          new Set(replies.map(e=>e.actor)).size!==2||new Set(replies.map(e=>e.run)).size!==2||
+          replies.some(r=>r.streamMode!=='incremental'||r.deltas<2||r.updatesBeforeEnd<2||
+            !r.rawMatches||!r.finalMatches||!r.sessionVerified||r.sessionMode!==(resumed?'resume':'start')))
         throw Error('Real dual-agent incremental acceptance incomplete; see local evidence. No retry loop.')
     }
     await attempt(false)

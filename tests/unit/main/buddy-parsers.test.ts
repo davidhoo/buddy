@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   extractActorOutput,
   parseActorLine,
+  parseAcpReply,
   parseBuddyMessage,
   parseClaudeStreamLine,
   parseCodexJsonLine,
@@ -837,5 +838,26 @@ describe('buddy actor parsers', () => {
         expect(message.text).toContain('All tests pass.')
       }
     })
+  })
+})
+
+describe('ACP progress and final envelopes', () => {
+  const intro = JSON.stringify({ type: 'chat', content: 'checking' })
+  const final = JSON.stringify({ type: 'chat', content: 'answer "}{", \n nested', meta: { ok: true } })
+  const done = JSON.stringify({ type: 'break', content: 'reviewed' })
+  const empty = JSON.stringify({ type: 'chat', content: ' ' })
+
+  it('keeps the last substantive reply and preserves CLI first-envelope semantics', () => {
+    const raw = intro + final + '\n' + empty
+    expect(parseAcpReply(raw)).toEqual(parseBuddyMessage(final))
+    expect(parseBuddyMessage(raw)).toEqual(parseBuddyMessage(intro))
+    expect(parseAcpReply(intro + done + empty)).toEqual(parseBuddyMessage(done))
+  })
+
+  it('never promotes quoted or trailing examples into a break', () => {
+    for (const raw of [intro + ' example ' + done, intro + done + 'junk', intro + '{}' + done,
+      intro + JSON.stringify({type:'chat', content:done}), intro + done.slice(0,-1)]) {
+      expect(parseAcpReply(raw).kind).toBe('message')
+    }
   })
 })

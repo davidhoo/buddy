@@ -7,12 +7,12 @@ import { redactSensitiveText } from './redact'
 // final parsing and dual-break decisions. Never infer a break from partial JSON.
 export class BodyDecoder {
   private pending = ''
-  private mode: 'prefix' | 'plain' | 'content' | 'closed' = 'prefix'
+  private mode: 'prefix' | 'plain' | 'content' | 'tail' | 'closed' = 'prefix'
   private high = ''
 
   get inEnvelope() { return this.mode === 'content' }
 
-  push(chunk: string): string {
+  push(chunk: string, protocol: 'cli' | 'acp' = 'cli'): string {
     if (this.mode === 'closed') return ''
     this.pending += chunk
     if (this.mode === 'prefix') {
@@ -39,8 +39,26 @@ export class BodyDecoder {
     } else {
       let i = 0
       while (i < this.pending.length) {
+        if (this.mode === 'tail') {
+          // A subsequent ACP message may start in this same chunk. Never
+          // resume on trailing prose, metadata or a quoted JSON example.
+          const tail = this.pending.slice(i)
+          const next = tail.match(/^\s*\}\s*\{\s*"type"\s*:\s*"(?:chat|break)"\s*,\s*"content"\s*:\s*"/)
+          if (!next) {
+            if (tail.length > 4096) { this.mode = 'closed'; i = this.pending.length }
+            break
+          }
+          i += next[0].length
+          this.mode = 'content'
+          continue
+        }
         const ch = this.pending[i]
-        if (ch === '"') { this.mode = 'closed'; i = this.pending.length; break }
+        if (ch === '"') {
+          if (protocol === 'cli') { this.mode = 'closed'; i = this.pending.length; break }
+          this.mode = 'tail'
+          i++
+          continue
+        }
         if (ch !== '\\') { text += ch; i++; continue }
         const end = i + (this.pending[i + 1] === 'u' ? 6 : 2)
         if (end > this.pending.length) break
@@ -192,13 +210,13 @@ export class LiveRun {
     else this.replace(raw)
   }
 
-  delta(chunk: string) {
+  delta(chunk: string, protocol: 'cli' | 'acp' = 'cli') {
     if (!chunk) return
     if (this.boundary) {
       if (!this.decoder.inEnvelope) this.decoder = new BodyDecoder()
       this.boundary = false
     }
-    const text = this.decoder.push(chunk)
+    const text = this.decoder.push(chunk, protocol)
     if (text) this.emit({ kind: 'append', text })
   }
 
