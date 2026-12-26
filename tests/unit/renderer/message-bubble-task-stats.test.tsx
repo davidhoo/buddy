@@ -17,8 +17,10 @@ import { MessageBubble } from '../../../src/renderer/components/MessageBubble'
 
 function stats(inputTokens: number): TaskStats {
   return {
+    tokenAvailability:{input:true,output:true,cache:true},
     actors: [{
       actor: 'cursor',
+      tokenAvailability:{input:true,output:true,cache:true},
       model: 'Auto',
       inputTokens,
       outputTokens: 20_685,
@@ -122,3 +124,22 @@ function taskDoneEntry(): TranscriptEntry {
     }
   }
 }
+
+describe('completion statistics scopes',()=>{
+ it('defaults latest completion to the stage and allows cumulative-to-that-round view',()=>{
+  mocks.useTaskStats.mockImplementation((_task,_workspace,range)=>({data:stats(range?.afterRound?50:150)}))
+  const entry:TranscriptEntry={role:'system',ts:'2026-12-26T00:00:00Z',content:'Done',meta:{kind:'round_notice',done_reason:'dual_break_confirmed',round:6}}
+  render(<MessageBubble entry={entry} taskId="demo" workspaceKey="w" previousCompletionRound={3} latestCompletion/>)
+  expect(mocks.useTaskStats).toHaveBeenCalledWith('demo','w',{throughRound:6,afterRound:3})
+  expect(screen.getAllByText('50').length).toBeGreaterThan(0)
+  fireEvent.click(screen.getByRole('button',{name:/Task cumulative|整项任务累计|整項任務累計/}))
+  expect(mocks.useTaskStats).toHaveBeenLastCalledWith('demo','w',{throughRound:6})
+  expect(screen.getAllByText('150').length).toBeGreaterThan(0)
+ })
+ it('does not request older completion usage before expansion',()=>{
+  mocks.useTaskStats.mockReturnValue({data:stats(30)})
+  const entry:TranscriptEntry={role:'system',ts:'2026-12-26T00:00:00Z',content:'Done',meta:{kind:'round_notice',done_reason:'dual_break_confirmed',round:2}}
+  render(<MessageBubble entry={entry} taskId="demo" workspaceKey="w" latestCompletion={false}/>)
+  expect(mocks.useTaskStats).not.toHaveBeenCalled()
+ })
+})

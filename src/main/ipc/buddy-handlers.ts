@@ -50,7 +50,7 @@ export interface BuddyHandlerService {
   getEvents(taskId: string, since: number, workspaceKey?: string): Promise<unknown>
   getLiveReply?(workspace: string, task: string, run: string): import('../../shared/live-reply').LiveReply | undefined
   getRoundEvents(taskId: string, runId: string, workspaceKey?: string, actor?: string): Promise<RoundEventSummary | null>
-  getTaskStats(taskId: string, workspaceKey?: string): Promise<TaskStats | null>
+  getTaskStats(taskId: string, workspaceKey?: string,range?:import('../../shared/types').TaskStatsRange): Promise<TaskStats | null>
   updateGlobalSettings(settings: GlobalSettings): Promise<unknown>
   gitStatus(repoRoot: string): Promise<unknown>
   gitStageAll(repoRoot: string): Promise<void>
@@ -161,8 +161,8 @@ export function registerBuddyHandlers(ipcMain: IpcHandle, service: BuddyHandlerS
   ipcMain.handle('buddy:getRoundEvents', (_event, taskId: string, runId: string, workspaceKey?: string, actor?: string) =>
     service.getRoundEvents(taskId, runId, workspaceKey, actor)
   )
-  ipcMain.handle('buddy:getTaskStats', (_event, taskId: string, workspaceKey?: string) =>
-    service.getTaskStats(taskId, workspaceKey)
+  ipcMain.handle('buddy:getTaskStats', (_event, taskId: string, workspaceKey?: string,range?:import('../../shared/types').TaskStatsRange) =>
+    service.getTaskStats(taskId, workspaceKey,range)
   )
   ipcMain.handle('buddy:updateGlobalSettings', (_event, settings: GlobalSettings) =>
     service.updateGlobalSettings(settings)

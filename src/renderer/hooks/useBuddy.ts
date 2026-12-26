@@ -354,10 +354,10 @@ export function useRoundEvents(taskId: string | null, runId: string | null, work
   })
 }
 
-export function useTaskStats(taskId: string | null, workspaceKey?: string) {
+export function useTaskStats(taskId: string | null, workspaceKey?: string,range?:import('../../shared/types').TaskStatsRange) {
   return useQuery({
-    queryKey: ['taskStats', taskId, workspaceKey],
-    queryFn: () => api.getTaskStats(taskId!, workspaceKey),
+    queryKey: ['taskStats', taskId, workspaceKey,range],
+    queryFn: () => api.getTaskStats(taskId!, workspaceKey,range),
     enabled: !!taskId,
     staleTime: Infinity
   })

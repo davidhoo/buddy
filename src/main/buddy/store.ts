@@ -28,6 +28,7 @@ import type {
   TaskSettings,
   TaskState,
   TaskStats,
+  TaskStatsRange,
   TranscriptEntry
 } from '../../shared/types'
 import { normalizeGlobalSettings, normalizeLauncher, normalizeLaunchers } from '../../shared/defaults'
@@ -62,6 +63,7 @@ export class BuddyStore {
   private readonly writeTails = new Map<string, Promise<unknown>>()
   private readonly eventCache=new JsonlCache<Event>(line=>[parseEventLine(line) as Event])
   private readonly transcriptCache=new JsonlCache<TranscriptEntry>(line=>transcriptEntryFromJson(JSON.parse(line)))
+  private readonly roundUsageCache=new Map<string,{signature:string;summary:RoundEventSummary}>()
   private readonly summaryCache=new Map<string,{signature:string;task:Task}>()
   constructor(public readonly dataRoot: string,private readonly eventBus?:BuddyEventBus) {}
 
@@ -407,8 +409,18 @@ export class BuddyStore {
   }
 
   async getRoundEvents(taskId: string, runId: string, workspaceKey: string, actor?: string, command?: string, includeTimeline = true): Promise<RoundEventSummary | null> {
+    if(!/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,199}$/.test(runId)||runId.includes('..'))throw Error('Invalid run ID')
     const dir = this.taskDirectory(taskId, workspaceKey)
     const eventsPath = join(dir, 'artifacts', `${runId}-events.jsonl`)
+    const usageKey=JSON.stringify([eventsPath,actor,command])
+    let usageSignature:string|undefined
+    if(!includeTimeline){
+      try{
+        const st=await stat(eventsPath);usageSignature=JSON.stringify([st.ino,st.mtimeMs,st.size])
+        const cached=this.roundUsageCache.get(usageKey)
+        if(cached?.signature===usageSignature)return cached.summary
+      }catch{}
+    }
     const raw = await readOptionalText(eventsPath)
     let timeline: LiveReply | undefined
     if(includeTimeline){
@@ -707,6 +719,7 @@ export class BuddyStore {
       durationMs = lastTs - firstTs
     }
 
+    const reportedModel=Boolean(model)
     // Fallback: detect model from actor session state / config file when not available in streaming output
     if (!model && actor) {
       // If command wasn't provided by caller, try reading it from task settings
@@ -733,7 +746,14 @@ export class BuddyStore {
     }
 
     if (!timeline && replay?.current()?.segments?.length) timeline=replay.current()
-    return { runId, events, tokenAvailability, inputTokens, outputTokens, cacheReadTokens, durationMs, costUsd, model, ...(timeline?{timeline}:{}) }
+    const summary:RoundEventSummary={ runId, events, tokenAvailability, inputTokens, outputTokens, cacheReadTokens, durationMs, costUsd, model, ...(model?{modelSource:reportedModel?'reported' as const:'inferred' as const}:{}), ...(timeline?{timeline}:{}), ...(includeTimeline&&raw.trim()?{rawLogPath:eventsPath}:{}) }
+    if(!includeTimeline&&usageSignature){
+      const compact={...summary,events:[]}
+      this.roundUsageCache.delete(usageKey);this.roundUsageCache.set(usageKey,{signature:usageSignature,summary:compact})
+      if(this.roundUsageCache.size>2000)this.roundUsageCache.delete(this.roundUsageCache.keys().next().value!)
+      return compact
+    }
+    return summary
   }
 
   /** Session id an actor used for this task, from persisted task state. */
@@ -762,7 +782,7 @@ export class BuddyStore {
     }
   }
 
-  async getTaskStats(taskId: string, workspaceKey: string, range?: {afterRound?:number;throughRound?:number}): Promise<TaskStats | null> {
+  async getTaskStats(taskId: string, workspaceKey: string, range?:TaskStatsRange): Promise<TaskStats | null> {
     const transcript = await this.readTranscriptJsonl(taskId, workspaceKey)
     if (transcript.length === 0) return null
 
@@ -795,7 +815,9 @@ export class BuddyStore {
       let cacheReadTokens = 0
       let durationMs = 0
       let costUsd: number | undefined
+      let costAvailable=true
       let model: string | undefined
+      let modelSource:TaskActorStats['modelSource']
 
       const tokenAvailability = { input: true, output: true, cache: true }
       for (const run of runs) {
@@ -819,12 +841,11 @@ export class BuddyStore {
               durationMs = durationMs - run.elapsedMs + reported
             }
           }
-          if (summary.costUsd != null) {
+          if (summary.costUsd != null && Number.isFinite(summary.costUsd)) {
             costUsd = (costUsd ?? 0) + summary.costUsd
-          }
-          // Use the latest model reported by the actor
-          if (summary.model) model = summary.model
-        }
+          } else costAvailable=false
+          if (summary.model) {model=summary.model;modelSource=summary.modelSource}
+        } else costAvailable=false
       }
 
       // kimi stdout carries no usage events — attribute wire.jsonl usage
@@ -854,8 +875,10 @@ export class BuddyStore {
 
       actors.push({
         tokenAvailability,
+        costAvailable,
         actor,
         model,
+        modelSource,
         inputTokens,
         outputTokens,
         cacheReadTokens,
@@ -885,6 +908,7 @@ export class BuddyStore {
       totalCacheReadTokens,
       totalDurationMs,
       totalCostUsd,
+      costAvailable:actors.every(a=>a.costAvailable===true),
       totalRounds
     }
   }

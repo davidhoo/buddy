@@ -200,14 +200,18 @@ export function ChatArea({ task, hasAnyTasks, onSendMessage, onStartTask, onInte
 
   const entries = useMemo(() => {
     const transcript = task?.transcript ?? []
-    const rows: Array<{ index: number; entry: TranscriptEntry; readyWith?: TranscriptEntry }> = []
+    const rows: Array<{ index: number; entry: TranscriptEntry; readyWith?: TranscriptEntry; previousCompletionRound?:number }> = []
+    let previousCompletionRound=0
     for (let i = 0; i < transcript.length; i++) {
       const entry = transcript[i]
       const next = transcript[i + 1]
       if (entry.role === 'system' && entry.meta?.kind === 'health_check' && entry.content === 'health_check.started' &&
           next?.role === 'system' && next.meta?.kind === 'health_check' && next.content === 'health_check.passed') {
         rows.push({ index: i, entry, readyWith: next }); i++
-      } else rows.push({ index: i, entry })
+      } else {
+        rows.push({index:i,entry,previousCompletionRound})
+        if(entry.role==='system'&&entry.meta?.done_reason==='dual_break_confirmed'&&typeof entry.meta.round==='number')previousCompletionRound=entry.meta.round
+      }
     }
     return rows
   }, [task?.transcript])
@@ -216,6 +220,7 @@ export function ChatArea({ task, hasAnyTasks, onSendMessage, onStartTask, onInte
   latestEntries.current=entries.length
   visibleEndRef.current=historyEnd
   const visibleEntries=entries.slice(historyStart,historyEnd)
+  const latestCompletion=useMemo(()=>[...entries].reverse().find(row=>row.entry.role==='system'&&row.entry.meta?.done_reason==='dual_break_confirmed')?.index,[entries])
   const isLatestPage=historyEnd===entries.length
   const navRows = useMemo(() => entries.filter(row => row.entry.role !== 'system'), [entries])
   const focusTurn = (index:number) => {
@@ -313,7 +318,7 @@ export function ChatArea({ task, hasAnyTasks, onSendMessage, onStartTask, onInte
               </div>
             )}
             {historyStart>0&&<button type="button" className="turn-summary mx-auto mb-4 block" onClick={()=>jumpTo(entries[historyStart-1].index)}>{t('turn.historyEarlier',{n:historyStart})}</button>}
-            {visibleEntries.map(({ entry, index, readyWith }) => (
+            {visibleEntries.map(({ entry, index, readyWith,previousCompletionRound }) => (
               <div className="conversation-turn" key={index} data-turn-index={index} tabIndex={-1}>
                 {readyWith ? <details className="health-ready">
                   <summary><CheckCircle2 size={14} /><span>{t('turn.ready')}</span><ChevronRight size={12} className="health-chevron"/></summary>
@@ -321,6 +326,8 @@ export function ChatArea({ task, hasAnyTasks, onSendMessage, onStartTask, onInte
                   <MessageBubble entry={readyWith} />
                 </details> : <MessageBubble
                   entry={entry}
+                  previousCompletionRound={previousCompletionRound}
+                  latestCompletion={index===latestCompletion}
                   taskId={task.task_id}
                   workspaceKey={task.workspace_key}
                   implementer={impl}

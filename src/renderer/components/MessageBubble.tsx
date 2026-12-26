@@ -11,6 +11,8 @@ import { TurnTimeline, formatTurnDuration } from './TurnTimeline'
 import { reconcileTimeline } from '../../shared/live-reply'
 
 interface MessageBubbleProps {
+  previousCompletionRound?:number
+  latestCompletion?:boolean
   entry: TranscriptEntry
   taskId?: string
   workspaceKey?: string
@@ -211,7 +213,7 @@ function renderHealthCheckText(entry: TranscriptEntry, lang: ReturnType<typeof u
   return null
 }
 
-export const MessageBubble = memo(function MessageBubble({ entry, taskId, workspaceKey, implementer, onRetryHealthCheck, isRetryingHealthCheck, onViewChanges }: MessageBubbleProps) {
+export const MessageBubble = memo(function MessageBubble({ entry, taskId, workspaceKey, implementer, previousCompletionRound,latestCompletion, onRetryHealthCheck, isRetryingHealthCheck, onViewChanges }: MessageBubbleProps) {
   const t = useT()
   const lang = useLanguage()
   const isSystem = entry.role === 'system'
@@ -243,7 +245,7 @@ export const MessageBubble = memo(function MessageBubble({ entry, taskId, worksp
 
   const html = useMemo(() => renderMarkdown(bodyText), [bodyText])
   const [expandedBody, setExpandedBody] = useState(false)
-  const [statsExpanded, setStatsExpanded] = useState(true)
+  const [statsExpanded, setStatsExpanded] = useState(latestCompletion!==false)
   const longHuman = isHuman && (bodyText.length > 400 || bodyText.split('\n').length > 6)
   const cls = roleClasses[entry.role] || 'msg-default'
   const metaText = formatMessageMeta(entry, lang)
@@ -317,7 +319,7 @@ export const MessageBubble = memo(function MessageBubble({ entry, taskId, worksp
           <div>
             <button type="button" className="turn-summary" aria-expanded={statsExpanded} onClick={() => setStatsExpanded(v => !v)}>{t('turn.stats')} {statsExpanded ? <ChevronUp size={12}/> : <ChevronDown size={12}/>}</button>
             {/* Retain the persisted snapshot; fetch recomputed usage initially; the user can collapse it. */}
-            {statsExpanded && <LiveTaskDoneStats taskId={taskId} workspaceKey={workspaceKey} snapshot={taskDoneStats} />}
+            {statsExpanded && <LiveTaskDoneStats taskId={taskId} workspaceKey={workspaceKey} snapshot={taskDoneStats} throughRound={typeof meta.round==='number'?meta.round:undefined} afterRound={previousCompletionRound} />}
           </div>
         ) : null}
       </div>
@@ -325,18 +327,19 @@ export const MessageBubble = memo(function MessageBubble({ entry, taskId, worksp
   )
 })
 
-function LiveTaskDoneStats({
-  taskId,
-  workspaceKey,
-  snapshot
-}: {
-  taskId?: string
-  workspaceKey?: string
-  snapshot?: TaskStats
+function LiveTaskDoneStats({taskId,workspaceKey,snapshot,throughRound,afterRound}:{
+  taskId?:string;workspaceKey?:string;snapshot?:TaskStats;throughRound?:number;afterRound?:number
 }) {
-  const { data } = useTaskStats(taskId ?? null, workspaceKey)
-  const stats = data ?? snapshot
-  return stats ? <TaskDoneStats stats={stats} /> : null
+  const t=useT()
+  const [scope,setScope]=useState<'stage'|'total'>('stage')
+  const hasStage=throughRound!=null&&afterRound!=null&&afterRound>0
+  const range=throughRound==null?undefined:{throughRound,...(hasStage&&scope==='stage'?{afterRound}:{})}
+  const query=useTaskStats(taskId??null,workspaceKey,...(range?[range]:[]))
+  const stats=query.data??(!hasStage||scope==='total'?snapshot:undefined)
+  return <div>
+    {hasStage&&<div className="flex gap-2 my-2 text-xs"><button className={scope==='stage'?'text-accent':'text-fg-muted'} onClick={()=>setScope('stage')} aria-pressed={scope==='stage'}>{t('taskStats.stage')}</button><button className={scope==='total'?'text-accent':'text-fg-muted'} onClick={()=>setScope('total')} aria-pressed={scope==='total'}>{t('taskStats.cumulative')}</button></div>}
+    {stats?<TaskDoneStats stats={stats}/>:query.isLoading?<div className="task-done-stats-note">{t('common.loading')}</div>:<div className="task-done-stats-note">{t('taskStats.unavailable')}</div>}
+  </div>
 }
 
 function RoundEvents({taskId,runId,workspaceKey,actor,elapsedMs,finalText,fallback}:{
@@ -365,12 +368,20 @@ function RoundEventsDetails({taskId,runId,workspaceKey,actor,elapsedMs,finalText
       timeline?<TurnTimeline reply={timeline} showTools complete/>:
         <>{data?.events.length?<div className="round-events-content"><div className="round-events-timeline">{data.events.map((entry,i)=><RoundEventItem key={i} entry={entry} lang={lang}/>)}</div></div>:<div className="round-events-empty">{t('turn.empty')}</div>}{fallback}</>}
     {data&&<div className="round-events-stats">
-      {(data.inputTokens>0||data.outputTokens>0)&&<span>In: {data.inputTokens.toLocaleString()} · Out: {data.outputTokens.toLocaleString()}</span>}
+      <span>{t('taskStats.round')}: {t('taskStats.input')} {formatUsage(data.inputTokens,data.tokenAvailability?.input,t)} · {t('taskStats.output')} {formatUsage(data.outputTokens,data.tokenAvailability?.output,t)} · {t('taskStats.cache')} {formatUsage(data.cacheReadTokens,data.tokenAvailability?.cache,t)}</span>
+      {data.costUsd!=null&&<span>{t('taskStats.cost')}: {formatCost(data.costUsd)}</span>}
+      {data.rawLogPath&&<button type="button" className="text-accent underline" onClick={()=>window.api.openPath(data.rawLogPath!).catch(error=>window.alert(String(error)))}>{t('taskStats.rawLog')}</button>}
       {(elapsedMs!=null||data.durationMs!=null)&&<span>{formatTurnDuration(elapsedMs??data.durationMs,t)}</span>}
-      {data.model&&<span className="round-events-model">{data.model}</span>}
+      {data.model&&<span className="round-events-model">{data.model}{data.modelSource==='inferred'?' ('+t('taskStats.inferred')+')':''}</span>}
     </div>}
   </div>
 }
+
+function formatUsage(value:number,available:boolean|undefined,t:ReturnType<typeof useT>):string{
+  if(available===true)return value.toLocaleString()
+  return value>0?value.toLocaleString()+'*':t('taskStats.unavailable')
+}
+function formatCost(value:number):string{return value.toLocaleString(undefined,{style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:4})}
 
 function TaskDoneStats({ stats }: { stats: TaskStats }) {
   const t = useT()
@@ -378,10 +389,9 @@ function TaskDoneStats({ stats }: { stats: TaskStats }) {
 
   if (!stats || stats.actors.length === 0) return null
 
-  const formatTokens = (value: number, available?: boolean): string => {
-    if (available !== false) return value.toLocaleString()
-    return value > 0 ? `${value.toLocaleString()}*` : t('taskStats.unavailable')
-  }
+  const formatTokens=(value:number,available?:boolean)=>formatUsage(value,available,t)
+  const showCost=stats.totalCostUsd!=null||stats.actors.some(a=>a.costUsd!=null)
+
 
   return (
     <div className="task-done-stats">
@@ -395,18 +405,20 @@ function TaskDoneStats({ stats }: { stats: TaskStats }) {
             <th>{t('taskStats.cache')}</th>
             <th>{t('taskStats.duration')}</th>
             <th>{t('taskStats.rounds')}</th>
+            {showCost&&<th>{t('taskStats.cost')}</th>}
           </tr>
         </thead>
         <tbody>
           {stats.actors.map((a) => (
             <tr key={a.actor}>
               <td className="task-done-stats-actor">{actorText(a.actor, lang)}</td>
-              <td className="task-done-stats-model">{a.model ?? '-'}</td>
+              <td className="task-done-stats-model">{a.model ?? '-'}{a.modelSource==='inferred'?' ('+t('taskStats.inferred')+')':''}</td>
               <td className="task-done-stats-num">{formatTokens(a.inputTokens, a.tokenAvailability?.input)}</td>
               <td className="task-done-stats-num">{formatTokens(a.outputTokens, a.tokenAvailability?.output)}</td>
               <td className="task-done-stats-num">{formatTokens(a.cacheReadTokens, a.tokenAvailability?.cache)}</td>
               <td>{formatDuration(a.durationMs)}</td>
               <td className="task-done-stats-num">{a.rounds}</td>
+              {showCost&&<td>{a.costUsd==null?t('taskStats.unavailable'):formatCost(a.costUsd)+(a.costAvailable?'':'*')}</td>}
             </tr>
           ))}
           <tr className="task-done-stats-total">
@@ -417,10 +429,12 @@ function TaskDoneStats({ stats }: { stats: TaskStats }) {
             <td className="task-done-stats-num">{formatTokens(stats.totalCacheReadTokens, stats.tokenAvailability?.cache)}</td>
             <td>{formatDuration(stats.totalDurationMs)}</td>
             <td className="task-done-stats-num">{stats.totalRounds}</td>
+            {showCost&&<td>{stats.totalCostUsd==null?t('taskStats.unavailable'):formatCost(stats.totalCostUsd)+(stats.costAvailable?'':'*')}</td>}
           </tr>
         </tbody>
       </table>
-      {stats.tokenAvailability && Object.values(stats.tokenAvailability).some(v => !v) && (
+      <div className="task-done-stats-note">{t('taskStats.reported')}</div>
+      {(!stats.tokenAvailability||Object.values(stats.tokenAvailability).some(v => !v)||(showCost&&!stats.costAvailable)) && (
         <div className="task-done-stats-note">{t('taskStats.incomplete')}</div>
       )}
     </div>

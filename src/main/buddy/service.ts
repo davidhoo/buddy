@@ -22,7 +22,8 @@ import type {
   TaskDetail,
   TaskUpdateCursor,
   TaskUpdate,
-  TaskStats
+  TaskStats,
+  TaskStatsRange
 } from '../../shared/types'
 import { BuddyEventBus } from './events'
 import { RetryScheduler } from './retry-scheduler'
@@ -478,9 +479,9 @@ export class BuddyCoreService {
     return this.store.getRoundEvents(taskId, runId, workspaceKey, actor, command)
   }
 
-  getTaskStats(taskId: string, workspaceKey?: string): Promise<TaskStats | null> {
+  getTaskStats(taskId: string, workspaceKey?: string,range?:TaskStatsRange): Promise<TaskStats | null> {
     if (!workspaceKey) throw new Error('workspaceKey is required')
-    return this.store.getTaskStats(taskId, workspaceKey)
+    return this.store.getTaskStats(taskId, workspaceKey,range)
   }
 
   async updateGlobalSettings(settings: GlobalSettings): Promise<GlobalSettings> {

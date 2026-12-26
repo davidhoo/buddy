@@ -60,8 +60,8 @@ export const api = {
     buddy().getLiveReply?.(workspace, task, run),
   getRoundEvents: (taskId: string, runId: string, workspaceKey?: string, actor?: string) =>
     buddy().getRoundEvents(taskId, runId, workspaceKey, actor) as Promise<RoundEventSummary | null>,
-  getTaskStats: (taskId: string, workspaceKey?: string) =>
-    buddy().getTaskStats(taskId, workspaceKey) as Promise<TaskStats | null>,
+  getTaskStats: (taskId: string, workspaceKey?: string,range?:import('../../shared/types').TaskStatsRange) =>
+    buddy().getTaskStats(taskId, workspaceKey,range) as Promise<TaskStats | null>,
   updateGlobalSettings: (settings: GlobalSettings) =>
     buddy().updateGlobalSettings(settings),
   gitStatus: (repoRoot: string) =>

@@ -25,6 +25,10 @@ describe('recorded actors', () => {
       expect(stats?.actors.map(a=>a.actor)).toEqual(actorIds)
       expect(stats?.actors.find(a=>a.actor==='codebuddy')).toMatchObject({rounds:1,inputTokens:100,outputTokens:20})
       expect(stats?.totalRounds).toBe(actorIds.length)
+      const stage=await store.getTaskStats(task.task,task.workspace_key,{afterRound:2,throughRound:4})
+      expect(stage?.totalRounds).toBe(2)
+      expect(stage?.totalInputTokens).toBe(200)
+      expect(stage?.costAvailable).toBe(false)
     } finally { await rm(root,{recursive:true,force:true}) }
   })
 })
