@@ -736,7 +736,7 @@ export class BuddyStore {
     }
   }
 
-  async getTaskStats(taskId: string, workspaceKey: string): Promise<TaskStats | null> {
+  async getTaskStats(taskId: string, workspaceKey: string, range?: {afterRound?:number;throughRound?:number}): Promise<TaskStats | null> {
     const transcript = await this.readTranscriptJsonl(taskId, workspaceKey)
     if (transcript.length === 0) return null
 
@@ -748,6 +748,8 @@ export class BuddyStore {
       const meta = entry.meta as Record<string, unknown> | undefined
       const runId = meta?.run_id as string | undefined
       if (!runId) continue
+      const round=typeof meta?.round==='number'?meta.round:undefined
+      if(range && (round==null||(range.afterRound!=null&&round<=range.afterRound)||(range.throughRound!=null&&round>range.throughRound)))continue
       const elapsedMs = (meta?.elapsed_ms as number) ?? 0
       const parsedTs = Date.parse(entry.ts ?? '')
       const endTs = Number.isNaN(parsedTs) ? undefined : parsedTs

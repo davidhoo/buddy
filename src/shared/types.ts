@@ -75,6 +75,8 @@ export interface TaskState {
   status: TaskStatus
   round: number
   rounds_in_window?: number
+  budget_start_round?: number
+  pause_reason?: TaskPauseReason | null
   next_actor: string
   countdown?: Countdown | null
   active_run?: ActiveRun | null
@@ -128,7 +130,15 @@ export interface ActiveRun {
   retry_of?: string
 }
 
+export type TaskPauseReason = 'budget_rounds' | 'budget_time' | 'budget_tokens' | 'budget_usage_unknown' | 'stalled_dialogue'
+export interface TaskRunBudget {
+  max_rounds?: number
+  max_seconds?: number
+  max_tokens?: number
+  detect_loops?: boolean
+}
 export interface TaskSettings {
+  run_budget?: TaskRunBudget
   seed_actor_sessions?: Record<string,string>
   protocol_version: string
   flow_policy: string

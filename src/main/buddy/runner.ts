@@ -26,6 +26,7 @@ import { extractActorOutput, parseActorLine, parseActorEvents, parseBuddyMessage
 import { buildActorPrompt, buildPingPrompt, hashText, nextActor as nextActorForSettings, implementerActor as resolveImplementerActor, actorDisplayName } from './prompts'
 import { BuddyStore } from './store'
 import { classifyFailure } from './failure-policy'
+import { evaluateRunBudget } from './run-budget'
 import { TaskServiceManager, type ServiceRun } from './task-services'
 import { BuddyEventBus } from './events'
 import type { TaskNotifier } from './notifications'
@@ -321,35 +322,21 @@ export class BuddyRunner {
     if (!canStartFrom(detail.state.status)) {
       throw new Error(`Cannot start task from ${detail.state.status}`)
     }
-    const maxRounds = globalSettings.max_rounds ?? 9999
+    const maxRounds = detail.settings.run_budget?.max_rounds ?? globalSettings.max_rounds ?? 9999
     const roundsInWindow = detail.state.rounds_in_window ?? 0
-    if (maxRounds > 0 && roundsInWindow >= maxRounds) {
-      if (detail.state.status === 'PAUSED') {
-        // User is explicitly resuming from a round-window pause - reset the window
-        await this.store.updateTaskState(taskId, workspaceKey, (state) => ({
-          ...state,
-          rounds_in_window: 0,
-          updated_at: new Date().toISOString()
-        }))
-        await this.store.appendTaskEvent(taskId, workspaceKey, {
-          type: 'round_window.reset',
-          payload: { previous_rounds_in_window: roundsInWindow, max_rounds: maxRounds }
-        })
-      } else {
-        // Auto-start attempted but window is exhausted - pause and wait for manual resume
-        await this.store.updateTaskState(taskId, workspaceKey, (state) => ({
-          ...state,
-          status: 'PAUSED',
-          active_run: null,
-          countdown: null,
-          updated_at: new Date().toISOString()
-        }))
-        await this.store.appendTaskEvent(taskId, workspaceKey, {
-          type: 'round_window.paused',
-          payload: { max_rounds: maxRounds, rounds_in_window: roundsInWindow }
-        })
-        throw new Error(`本次自动推进已达到自动轮次上限。点击“继续”可以再推进 ${maxRounds} 轮。`)
-      }
+    const exhausted=maxRounds>0&&roundsInWindow>=maxRounds
+    if(detail.state.status==='PAUSED' && (exhausted||detail.state.pause_reason)){
+      // A deliberate Continue starts a fresh bounded window; no reset on
+      // automatic actor handoff, failure retry, or app restart.
+      await this.store.updateTaskState(taskId,workspaceKey,state=>({...state,
+        budget_start_round:state.round,rounds_in_window:0,pause_reason:null}))
+      await this.store.appendTaskEvent(taskId,workspaceKey,{
+        type:'round_window.reset',payload:{previous_rounds_in_window:roundsInWindow,max_rounds:maxRounds}
+      })
+    }else if(exhausted){
+      await this.store.updateTaskState(taskId,workspaceKey,state=>({...state,status:'PAUSED',pause_reason:'budget_rounds',active_run:null,countdown:null}))
+      await this.store.appendTaskEvent(taskId,workspaceKey,{type:'round_window.paused',payload:{max_rounds:maxRounds,rounds_in_window:roundsInWindow}})
+      throw new Error(`本次自动推进已达到自动轮次上限。点击“继续”可以再推进 ${maxRounds} 轮。`)
     }
 
     const runId = `run_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`
@@ -1613,7 +1600,7 @@ export class BuddyRunner {
     const nextActor = nextActorForSettings(actor, detail.settings)
     const round = (detail.state.round ?? 0) + 1
     const roundsInWindow = (detail.state.rounds_in_window ?? 0) + 1
-    const maxRounds = globalSettings.max_rounds ?? 9999
+    const maxRounds = detail.settings.run_budget?.max_rounds ?? globalSettings.max_rounds ?? 9999
     const roundWindowReached = maxRounds > 0 && roundsInWindow >= maxRounds
     const now = new Date().toISOString()
     const buddyType = message.kind === 'break' ? 'break' : 'chat'
@@ -1647,6 +1634,13 @@ export class BuddyRunner {
       payload: { run_id: runId, text: transcriptContent, raw_text: text, buddy_type: buddyType }
     })
 
+    const needsContinuation=!breakConfirmed||hasQueuedInstructions
+    const startRound=detail.state.budget_start_round??Math.max(0,detail.state.round-(detail.state.rounds_in_window??0))
+    const budget=detail.settings.run_budget
+    const usage=needsContinuation&&budget?.max_tokens?await this.store.getTaskStats(taskId,workspaceKey,{afterRound:startRound,throughRound:round}):null
+    const history=[...detail.transcript,{role:actor,content:transcriptContent,ts:now,meta:{round,elapsed_ms:elapsedMs,buddy_type:buddyType}}]
+    const pauseReason=needsContinuation?(roundWindowReached?'budget_rounds':evaluateRunBudget(budget,history,startRound,usage)):undefined
+
     await this.store.updateTaskState(taskId, workspaceKey, (state) => {
       const contextSent = { ...(state.context_sent ?? {}) }
       contextSent[actor] = true
@@ -1655,6 +1649,8 @@ export class BuddyRunner {
         active_run: null,
         round,
         rounds_in_window: roundsInWindow,
+        budget_start_round:startRound,
+        pause_reason:pauseReason??null,
         next_actor: nextActor,
         context_hash: hashText(detail.context_text),
         context_sent: contextSent,
@@ -1681,7 +1677,7 @@ export class BuddyRunner {
       if (breakConfirmed) {
         return {
           ...next,
-          status: hasQueuedInstructions ? 'READY' : cleaned ? 'DONE' : 'PAUSED',
+          status: hasQueuedInstructions ? (pauseReason?'PAUSED':'READY') : cleaned ? 'DONE' : 'PAUSED',
           countdown: null,
           pending_break: null,
           break_rejected_by: null
@@ -1691,7 +1687,7 @@ export class BuddyRunner {
       if (breakPending) {
         return {
           ...next,
-          status: roundWindowReached ? 'PAUSED' : 'READY',
+          status: pauseReason ? 'PAUSED' : 'READY',
           pending_break: { actor, round },
           break_rejected_by: null,
           countdown: null
@@ -1700,7 +1696,7 @@ export class BuddyRunner {
 
       return {
         ...next,
-        status: roundWindowReached ? 'PAUSED' : 'READY',
+        status: pauseReason ? 'PAUSED' : 'READY',
         pending_break: breakRejected ? null : next.pending_break,
         break_rejected_by: breakRejected ? { actor, round } : null,
         countdown: null
@@ -1798,17 +1794,19 @@ export class BuddyRunner {
         payload: { elapsed_ms: elapsedMs, exit_code: exitCode, buddy_type: buddyType }
       })
     }
-    if (roundWindowReached) {
+    if (pauseReason) {
+      const notices={budget_rounds:`${actorDisplayName(actor)} 已达到轮次上限，暂停等待确认。`,budget_time:'已达到任务执行时长预算，暂停等待确认。',budget_tokens:'已达到任务 Token 预算，暂停等待确认。',budget_usage_unknown:'有 Agent 未提供完整用量，无法安全核实当前 Token 预算，暂停等待确认。',stalled_dialogue:'检测到双方连续三轮分别回复相同内容，可能陷入循环，暂停等待人工检查。'}
       await this.store.appendTranscript(
         taskId,
         workspaceKey,
         'system',
-        `${actorDisplayName(actor)} 已达到轮次上限，暂停等待确认。`,
-        { kind: 'round_notice', round }
+        notices[pauseReason],
+        { kind: 'round_notice', round, pause_reason:pauseReason }
       )
       await this.store.appendTaskEvent(taskId, workspaceKey, {
-        type: 'round_window.paused',
+        type: pauseReason==='budget_rounds'?'round_window.paused':'budget.paused',
         payload: {
+          reason:pauseReason,
           max_rounds: maxRounds,
           rounds_in_window: roundsInWindow,
           next_actor: nextActor

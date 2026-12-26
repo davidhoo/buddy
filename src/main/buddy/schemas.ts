@@ -115,6 +115,8 @@ export const taskStateSchema = z.object({
   status: taskStatusSchema,
   round: z.number(),
   rounds_in_window: z.number().default(0),
+  budget_start_round: z.number().int().nonnegative().optional(),
+  pause_reason: z.enum(['budget_rounds','budget_time','budget_tokens','budget_usage_unknown','stalled_dialogue']).nullable().optional(),
   next_actor: z.string(),
   countdown: countdownSchema.nullable().optional(),
   active_run: activeRunSchema.nullable().optional(),
@@ -167,6 +169,7 @@ const optionalNonEmptyString = z
   .transform((v) => (v ? v : undefined))
 
 export const taskSettingsSchema = z.object({
+  run_budget:z.object({max_rounds:z.number().int().positive().max(9999).optional(),max_seconds:z.number().int().positive().max(604800).optional(),max_tokens:z.number().int().positive().max(1000000000).optional(),detect_loops:z.boolean().optional()}).optional(),
   seed_actor_sessions: z.record(z.string(),z.string()).optional(),
   protocol_version: z.string().default('1'),
   flow_policy: z.string().default('claude_then_codex'),

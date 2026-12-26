@@ -876,6 +876,12 @@ export function CreateTaskModal({
     try { return readModelMemory('reviewer', reviewer, globalSettings || {}) } catch { return '' }
   })
   const [showAdvancedOptions, setShowAdvancedOptions] = useState(false)
+  const [maxRounds,setMaxRounds]=useState('')
+  const [maxMinutes,setMaxMinutes]=useState('')
+  const [maxTokens,setMaxTokens]=useState('')
+  const [detectLoops,setDetectLoops]=useState(true)
+  const validLimit=(value:string,max:number)=>value===''||(/^\d+$/.test(value)&&Number(value)>0&&Number(value)<=max)
+  const budgetValid=validLimit(maxRounds,9999)&&validLimit(maxMinutes,10080)&&validLimit(maxTokens,1000000000)
   const [executionMode, setExecutionMode] = useState<'immediate' | 'queued'>('immediate')
   const [showBranchModal, setShowBranchModal] = useState(false)
 
@@ -1030,7 +1036,7 @@ export function CreateTaskModal({
     const models = modelsFor(actor).data?.models ?? []
     return !isAcpActor(actor) || !value || value === '__native__' || models.length === 0 || models.some(m => m.id === value)
   }
-  const canSubmit = taskIdValidation.reason === null && !sameActorError && availableActors.includes(implementer) && availableActors.includes(reviewer) && modelValid(implementer,implementerModel) && modelValid(reviewer,reviewerModel)
+  const canSubmit = budgetValid && taskIdValidation.reason === null && !sameActorError && availableActors.includes(implementer) && availableActors.includes(reviewer) && modelValid(implementer,implementerModel) && modelValid(reviewer,reviewerModel)
 
   const seedFor = (actor: Actor, session: string): Record<string, string> => {
     const value = session.trim()
@@ -1065,6 +1071,7 @@ export function CreateTaskModal({
       role_mode: implementer === 'codex' || implementer === 'wecode_codex' ? 'codex_implements' : 'claude_implements',
       implementer_actor: implementer,
       reviewer_actor: reviewer,
+      run_budget:{max_rounds:maxRounds?Number(maxRounds):undefined,max_seconds:maxMinutes?Number(maxMinutes)*60:undefined,max_tokens:maxTokens?Number(maxTokens):undefined,detect_loops:detectLoops},
       seed_actor_sessions: Object.fromEntries([[implementer,implementerSession.trim()],[reviewer,reviewerSession.trim()]].filter(([,value])=>!!value)),
       max_consecutive_failures: normalizedGlobalSettings.max_consecutive_failures ?? 10,
       launchers: Object.fromEntries(availableActors.map(a => [a, launcherFor(a as Actor)])),
@@ -1387,6 +1394,21 @@ export function CreateTaskModal({
                   placeholder={t('modal.create.sessionPlaceholder')}
                   className="w-full px-3 py-1.5 border border-border rounded-lg focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent bg-bg font-mono text-xs"
                 />
+              </div>
+              <div className="col-span-2 border-t border-border pt-3">
+                <div className="text-xs font-medium text-fg-secondary mb-1">{t('budget.title')}</div>
+                <div className="grid grid-cols-3 gap-2">
+                {[
+                  {id:'rounds',value:maxRounds,set:setMaxRounds,max:9999,key:'budget.rounds' as const},
+                  {id:'minutes',value:maxMinutes,set:setMaxMinutes,max:10080,key:'budget.minutes' as const},
+                  {id:'tokens',value:maxTokens,set:setMaxTokens,max:1000000000,key:'budget.tokens' as const}
+                ].map(item=><label key={item.id} className="text-xs text-fg-muted">{t(item.key)}
+                  <input id={'budget-'+item.id} className="w-full mt-1 px-2 py-1.5 rounded border border-border bg-bg text-fg" type="number" min={1} max={item.max} value={item.value} onChange={e=>item.set(e.target.value)} placeholder={t('budget.unset')}/>
+                </label>)}
+                </div>
+                <label className="mt-2 flex items-center gap-2 text-xs"><input type="checkbox" checked={detectLoops} onChange={e=>setDetectLoops(e.target.checked)}/>{t('budget.loop')}</label>
+                <div className="mt-1 text-xs text-fg-muted">{t('budget.hint')}</div>
+                {!budgetValid&&<div className="mt-1 text-xs text-danger">{t('budget.invalid')}</div>}
               </div>
             </div>
           </div>
